@@ -134,7 +134,7 @@ public final class CaptionSessionController: ObservableObject {
             return MockASRClient()
         }
 
-        return MockASRClient(responses: ["云端 ASR 客户端将在下一阶段接入。"])
+        return SiliconFlowASRClient(apiKey: apiKey, model: selectedModel)
     }
 
     private func handleCapturedBuffer(_ buffer: AVAudioPCMBuffer) async {
