@@ -1,0 +1,28 @@
+{
+  "name": "lecture-caption",
+  "version": "0.1.0",
+  "description": "LectureCaption desktop live caption MVP",
+  "private": true,
+  "main": "out/main/index.js",
+  "scripts": {
+    "dev": "env -u ELECTRON_RUN_AS_NODE electron-vite dev",
+    "build": "tsc --noEmit && electron-vite build",
+    "check": "TMPDIR=/private/tmp tsx checks/core-checks.ts",
+    "preview": "env -u ELECTRON_RUN_AS_NODE electron-vite preview"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "^5.1.1",
+    "react": "^19.2.1",
+    "react-dom": "^19.2.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "@types/react": "^19.2.7",
+    "@types/react-dom": "^19.2.3",
+    "electron": "^39.2.6",
+    "electron-vite": "^4.0.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.2.6"
+  }
+}
