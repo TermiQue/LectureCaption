@@ -67,6 +67,53 @@ public actor MockASRClient: ASRClient {
     }
 }
 
+public final class RetryingASRClient: ASRClient {
+    private let baseClient: ASRClient
+    private let maxAttempts: Int
+    private let retryDelaysNanoseconds: [UInt64]
+
+    public init(
+        baseClient: ASRClient,
+        maxAttempts: Int = 3,
+        retryDelaysNanoseconds: [UInt64] = [0, 1_000_000_000]
+    ) {
+        self.baseClient = baseClient
+        self.maxAttempts = max(1, maxAttempts)
+        self.retryDelaysNanoseconds = retryDelaysNanoseconds
+    }
+
+    public func transcribe(audioFileURL: URL, metadata: AudioChunkMetadata) async throws -> ASRResult {
+        var lastError: Error?
+
+        for attempt in 1...maxAttempts {
+            do {
+                return try await baseClient.transcribe(
+                    audioFileURL: audioFileURL,
+                    metadata: metadata
+                )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+
+                guard attempt < maxAttempts else {
+                    break
+                }
+
+                let delayIndex = attempt - 1
+                if retryDelaysNanoseconds.indices.contains(delayIndex) {
+                    let delay = retryDelaysNanoseconds[delayIndex]
+                    if delay > 0 {
+                        try await Task.sleep(nanoseconds: delay)
+                    }
+                }
+            }
+        }
+
+        throw lastError ?? ASRClientError.emptyResponse
+    }
+}
+
 public final class SiliconFlowASRClient: ASRClient {
     private let apiKey: String
     private let model: ASRModel

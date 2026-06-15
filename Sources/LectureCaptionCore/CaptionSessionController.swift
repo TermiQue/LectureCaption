@@ -151,11 +151,15 @@ public final class CaptionSessionController: ObservableObject {
     }
 
     private func makeASRClient() -> ASRClient {
+        let client: ASRClient
+
         if usesMockASR {
-            return MockASRClient()
+            client = MockASRClient()
+        } else {
+            client = SiliconFlowASRClient(apiKey: apiKey, model: selectedModel)
         }
 
-        return SiliconFlowASRClient(apiKey: apiKey, model: selectedModel)
+        return RetryingASRClient(baseClient: client)
     }
 
     private func handleCapturedBuffer(_ buffer: AVAudioPCMBuffer) async {
