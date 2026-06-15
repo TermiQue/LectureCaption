@@ -9,6 +9,7 @@ let package = Package(
     ],
     products: [
         .executable(name: "LectureCaption", targets: ["LectureCaptionApp"]),
+        .executable(name: "LectureCaptionCoreChecks", targets: ["LectureCaptionCoreChecks"]),
         .library(name: "LectureCaptionCore", targets: ["LectureCaptionCore"])
     ],
     targets: [
@@ -20,9 +21,10 @@ let package = Package(
             dependencies: ["LectureCaptionCore"],
             resources: [.process("Resources")]
         ),
-        .testTarget(
-            name: "LectureCaptionCoreTests",
-            dependencies: ["LectureCaptionCore"]
+        .executableTarget(
+            name: "LectureCaptionCoreChecks",
+            dependencies: ["LectureCaptionCore"],
+            path: "Checks/LectureCaptionCoreChecks"
         )
     ],
     swiftLanguageModes: [.v5]
