@@ -14,14 +14,29 @@ public final class CaptionSessionController: ObservableObject {
     @Published public var state: CaptionSessionState = .idle
     @Published public var selectedModel: ASRModel = .senseVoiceSmall
     @Published public var usesMockASR = true
-    @Published public var apiKey = ""
+    @Published public var apiKey = "" {
+        didSet {
+            guard apiKey != oldValue else { return }
+            persistAPIKey()
+        }
+    }
     @Published public var configuration = CaptionConfiguration()
     @Published public private(set) var segments: [CaptionSegment] = []
+    @Published public private(set) var lastError: String?
 
-    public init() {}
+    private let apiKeyStore: APIKeyStore
+
+    public init(apiKeyStore: APIKeyStore = KeychainAPIKeyStore()) {
+        self.apiKeyStore = apiKeyStore
+        do {
+            self.apiKey = try apiKeyStore.loadAPIKey()
+        } catch {
+            self.lastError = error.localizedDescription
+        }
+    }
 
     public static func preview() -> CaptionSessionController {
-        let controller = CaptionSessionController()
+        let controller = CaptionSessionController(apiKeyStore: InMemoryAPIKeyStore())
         controller.segments = [
             CaptionSegment(
                 startTime: 3,
@@ -54,5 +69,14 @@ public final class CaptionSessionController: ObservableObject {
         guard state != .idle else { return }
         state = .stopping
         state = .idle
+    }
+
+    private func persistAPIKey() {
+        do {
+            try apiKeyStore.saveAPIKey(apiKey)
+            lastError = nil
+        } catch {
+            lastError = error.localizedDescription
+        }
     }
 }

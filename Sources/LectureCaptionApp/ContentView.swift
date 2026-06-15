@@ -60,6 +60,12 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
             }
 
+            if let lastError = controller.lastError {
+                Text(lastError)
+                    .font(.callout)
+                    .foregroundStyle(.red)
+            }
+
             Divider()
 
             ScrollView {
