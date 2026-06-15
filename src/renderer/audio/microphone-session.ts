@@ -25,21 +25,27 @@ export class MicrophoneSession {
 
   async start(): Promise<void> {
     this.pipeline.reset();
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false
-      }
-    });
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false
+        }
+      });
 
-    this.audioContext = new AudioContext();
-    await this.audioContext.audioWorklet.addModule("/audio-worklet.js");
+      this.audioContext = new AudioContext();
+      const workletURL = new URL("./audio-worklet.js", window.location.href);
+      await this.audioContext.audioWorklet.addModule(workletURL.href);
 
-    this.sourceNode = this.audioContext.createMediaStreamSource(this.stream);
-    this.workletNode = new AudioWorkletNode(this.audioContext, "pcm-capture-processor");
-    this.silentGain = this.audioContext.createGain();
-    this.silentGain.gain.value = 0;
+      this.sourceNode = this.audioContext.createMediaStreamSource(this.stream);
+      this.workletNode = new AudioWorkletNode(this.audioContext, "pcm-capture-processor");
+      this.silentGain = this.audioContext.createGain();
+      this.silentGain.gain.value = 0;
+    } catch (error) {
+      await this.stop();
+      throw error;
+    }
 
     this.workletNode.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
       if (this.paused || !this.audioContext) {
