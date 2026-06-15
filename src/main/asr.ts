@@ -1,4 +1,5 @@
 import { loadAPIKey } from "./settings-store";
+import { extractTranscriptionText, summarizeResponseShape } from "../shared/asr-response";
 import type { ASRResult, TranscriptionRequest } from "../shared/types";
 
 const MOCK_RESPONSES = [
@@ -61,11 +62,16 @@ async function siliconFlowTranscribe(request: TranscriptionRequest): Promise<ASR
     throw new Error(`语音识别请求失败：HTTP ${response.status} ${responseText}`);
   }
 
-  const json = JSON.parse(responseText) as { text?: string; data?: { text?: string } };
-  const text = json.text ?? json.data?.text;
+  let json: unknown;
+  try {
+    json = JSON.parse(responseText);
+  } catch {
+    throw new Error(`语音识别服务返回了非 JSON 响应：${responseText.slice(0, 160)}`);
+  }
 
+  const text = extractTranscriptionText(json);
   if (!text || text.trim().length === 0) {
-    throw new Error("语音识别响应中缺少 text 字段");
+    throw new Error(`语音识别响应中缺少可解析文本字段：${summarizeResponseShape(json)}`);
   }
 
   return {

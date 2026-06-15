@@ -1,4 +1,5 @@
 import { AudioChunkPipeline, containsSpeech, encodeWav, resampleLinear } from "../src/shared/audio";
+import { extractTranscriptionText, summarizeResponseShape } from "../src/shared/asr-response";
 import { cleanRecognizedText } from "../src/shared/text";
 import type { CaptionConfiguration } from "../src/shared/types";
 import { formatTimestamp } from "../src/shared/types";
@@ -65,11 +66,27 @@ function checkFormatting(): void {
   expect(formatTimestamp(3661) === "01:01:01", "Long timestamp should format as hh:mm:ss");
 }
 
+function checkASRResponseParsing(): void {
+  expect(extractTranscriptionText({ text: "直接文本" }) === "直接文本", "Should parse text");
+  expect(extractTranscriptionText({ data: "data 文本" }) === "data 文本", "Should parse string data");
+  expect(extractTranscriptionText({ data: { text: "嵌套文本" } }) === "嵌套文本", "Should parse data.text");
+  expect(extractTranscriptionText({ result: "结果文本" }) === "结果文本", "Should parse result");
+  expect(
+    extractTranscriptionText({ choices: [{ message: { content: "消息文本" } }] }) === "消息文本",
+    "Should parse choice message content"
+  );
+  expect(
+    summarizeResponseShape({ data: { result: "x" }, code: 200 }).includes("data:object"),
+    "Should summarize response shape"
+  );
+}
+
 checkVAD();
 checkResampling();
 checkChunking();
 checkTextPostProcessing();
 checkWavEncoding();
 checkFormatting();
+checkASRResponseParsing();
 
 console.log("LectureCaption TypeScript checks passed");
