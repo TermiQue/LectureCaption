@@ -3,7 +3,7 @@ import SwiftUI
 
 @main
 struct LectureCaptionApp: App {
-    @StateObject private var controller = CaptionSessionController.preview()
+    @StateObject private var controller = CaptionSessionController()
 
     var body: some Scene {
         WindowGroup {

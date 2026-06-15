@@ -4,6 +4,7 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject private var controller: CaptionSessionController
     @StateObject private var floatingPanel = FloatingCaptionPanelController()
+    @State private var isSettingsPresented = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -23,14 +24,30 @@ struct ContentView: View {
         .onChange(of: controller.state) { newState in
             floatingPanel.update(lines: controller.recentCaptionLines, state: newState)
         }
+        .sheet(isPresented: $isSettingsPresented) {
+            SettingsView()
+                .environmentObject(controller)
+                .frame(width: 460)
+        }
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("LectureCaption")
-                .font(.system(size: 32, weight: .semibold))
-            Text("实时麦克风字幕 · 云端 ASR · Markdown 记录")
-                .foregroundStyle(.secondary)
+        HStack(alignment: .top, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("LectureCaption")
+                    .font(.system(size: 32, weight: .semibold))
+                Text("实时麦克风字幕 · 云端 ASR · Markdown 记录")
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            Button {
+                isSettingsPresented = true
+            } label: {
+                Label("设置", systemImage: "gearshape")
+            }
+            .buttonStyle(.bordered)
         }
     }
 
