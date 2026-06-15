@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject private var controller: CaptionSessionController
+    @StateObject private var floatingPanel = FloatingCaptionPanelController()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -13,6 +14,15 @@ struct ContentView: View {
         }
         .padding(24)
         .background(Color(nsColor: .windowBackgroundColor))
+        .onAppear {
+            floatingPanel.update(lines: controller.recentCaptionLines, state: controller.state)
+        }
+        .onChange(of: controller.segments) { _ in
+            floatingPanel.update(lines: controller.recentCaptionLines, state: controller.state)
+        }
+        .onChange(of: controller.state) { newState in
+            floatingPanel.update(lines: controller.recentCaptionLines, state: newState)
+        }
     }
 
     private var header: some View {

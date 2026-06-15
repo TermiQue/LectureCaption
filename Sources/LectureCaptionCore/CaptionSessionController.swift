@@ -120,6 +120,10 @@ public final class CaptionSessionController: ObservableObject {
         state = .idle
     }
 
+    public var recentCaptionLines: [String] {
+        Array(segments.suffix(configuration.maxCaptionLines).map(\.cleanedText))
+    }
+
     private func persistAPIKey() {
         do {
             try apiKeyStore.saveAPIKey(apiKey)
