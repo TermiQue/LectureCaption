@@ -1,3 +1,4 @@
+import AVFoundation
 import Combine
 import Foundation
 
@@ -25,9 +26,24 @@ public final class CaptionSessionController: ObservableObject {
     @Published public private(set) var lastError: String?
 
     private let apiKeyStore: APIKeyStore
+    private let microphoneCapture: MicrophoneAudioCapture
+    private let chunkPipeline: AudioChunkPipeline
+    private let chunkWriter: AudioChunkFileWriter
+    private let postProcessor: TextPostProcessor
+    private var activeASRClient: ASRClient?
 
-    public init(apiKeyStore: APIKeyStore = KeychainAPIKeyStore()) {
+    public init(
+        apiKeyStore: APIKeyStore = KeychainAPIKeyStore(),
+        microphoneCapture: MicrophoneAudioCapture = MicrophoneAudioCapture(),
+        chunkPipeline: AudioChunkPipeline = AudioChunkPipeline(),
+        chunkWriter: AudioChunkFileWriter = AudioChunkFileWriter(),
+        postProcessor: TextPostProcessor = TextPostProcessor()
+    ) {
         self.apiKeyStore = apiKeyStore
+        self.microphoneCapture = microphoneCapture
+        self.chunkPipeline = chunkPipeline
+        self.chunkWriter = chunkWriter
+        self.postProcessor = postProcessor
         do {
             self.apiKey = try apiKeyStore.loadAPIKey()
         } catch {
@@ -50,8 +66,37 @@ public final class CaptionSessionController: ObservableObject {
     }
 
     public func start() async {
+        guard state != .running else { return }
+
+        guard usesMockASR || !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            fail(with: ASRClientError.missingAPIKey)
+            return
+        }
+
+        let hasPermission = await microphoneCapture.requestPermission()
+        guard hasPermission else {
+            fail(with: AudioCaptureError.microphonePermissionDenied)
+            return
+        }
+
         segments.removeAll()
-        state = .running
+        lastError = nil
+        chunkPipeline.update(configuration: configuration)
+        chunkPipeline.reset()
+        activeASRClient = makeASRClient()
+
+        microphoneCapture.onBuffer = { [weak self] buffer in
+            Task { @MainActor in
+                await self?.handleCapturedBuffer(buffer)
+            }
+        }
+
+        do {
+            try microphoneCapture.start()
+            state = .running
+        } catch {
+            fail(with: error)
+        }
     }
 
     public func pauseOrResume() {
@@ -68,6 +113,10 @@ public final class CaptionSessionController: ObservableObject {
     public func stop() async {
         guard state != .idle else { return }
         state = .stopping
+        microphoneCapture.stop()
+        microphoneCapture.onBuffer = nil
+        activeASRClient = nil
+        chunkPipeline.reset()
         state = .idle
     }
 
@@ -78,5 +127,49 @@ public final class CaptionSessionController: ObservableObject {
         } catch {
             lastError = error.localizedDescription
         }
+    }
+
+    private func makeASRClient() -> ASRClient {
+        if usesMockASR {
+            return MockASRClient()
+        }
+
+        return MockASRClient(responses: ["云端 ASR 客户端将在下一阶段接入。"])
+    }
+
+    private func handleCapturedBuffer(_ buffer: AVAudioPCMBuffer) async {
+        guard state == .running, let activeASRClient else { return }
+
+        let chunks = chunkPipeline.append(buffer: buffer).filter(\.hasSpeech)
+
+        for chunk in chunks {
+            do {
+                let audioFileURL = try chunkWriter.write(chunk)
+                let result = try await activeASRClient.transcribe(
+                    audioFileURL: audioFileURL,
+                    metadata: chunk.metadata
+                )
+                try? FileManager.default.removeItem(at: audioFileURL)
+
+                guard state == .running else { return }
+                append(result: result)
+            } catch {
+                fail(with: error)
+            }
+        }
+    }
+
+    private func append(result: ASRResult) {
+        guard let segment = postProcessor.segment(from: result, previousSegment: segments.last) else {
+            return
+        }
+
+        segments.append(segment)
+    }
+
+    private func fail(with error: Error) {
+        lastError = error.localizedDescription
+        state = .failed(error.localizedDescription)
+        microphoneCapture.stop()
     }
 }
