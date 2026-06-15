@@ -16,7 +16,7 @@ struct LectureCaptionApp: App {
         Settings {
             SettingsView()
                 .environmentObject(controller)
-                .frame(width: 460)
+                .frame(width: 520, height: 320)
         }
     }
 }

@@ -27,7 +27,7 @@ struct ContentView: View {
         .sheet(isPresented: $isSettingsPresented) {
             SettingsView()
                 .environmentObject(controller)
-                .frame(width: 460)
+                .frame(width: 520, height: 320)
         }
     }
 
