@@ -24,12 +24,14 @@ public final class CaptionSessionController: ObservableObject {
     @Published public var configuration = CaptionConfiguration()
     @Published public private(set) var segments: [CaptionSegment] = []
     @Published public private(set) var lastError: String?
+    @Published public private(set) var currentRecordURL: URL?
 
     private let apiKeyStore: APIKeyStore
     private let microphoneCapture: MicrophoneAudioCapture
     private let chunkPipeline: AudioChunkPipeline
     private let chunkWriter: AudioChunkFileWriter
     private let postProcessor: TextPostProcessor
+    private let recorder: MarkdownSessionRecorder
     private var activeASRClient: ASRClient?
 
     public init(
@@ -37,13 +39,15 @@ public final class CaptionSessionController: ObservableObject {
         microphoneCapture: MicrophoneAudioCapture = MicrophoneAudioCapture(),
         chunkPipeline: AudioChunkPipeline = AudioChunkPipeline(),
         chunkWriter: AudioChunkFileWriter = AudioChunkFileWriter(),
-        postProcessor: TextPostProcessor = TextPostProcessor()
+        postProcessor: TextPostProcessor = TextPostProcessor(),
+        recorder: MarkdownSessionRecorder = MarkdownSessionRecorder()
     ) {
         self.apiKeyStore = apiKeyStore
         self.microphoneCapture = microphoneCapture
         self.chunkPipeline = chunkPipeline
         self.chunkWriter = chunkWriter
         self.postProcessor = postProcessor
+        self.recorder = recorder
         do {
             self.apiKey = try apiKeyStore.loadAPIKey()
         } catch {
@@ -85,6 +89,18 @@ public final class CaptionSessionController: ObservableObject {
         chunkPipeline.reset()
         activeASRClient = makeASRClient()
 
+        do {
+            currentRecordURL = try recorder.start(
+                metadata: RecordingSessionMetadata(
+                    model: selectedModel,
+                    configuration: configuration
+                )
+            )
+        } catch {
+            fail(with: error)
+            return
+        }
+
         microphoneCapture.onBuffer = { [weak self] buffer in
             Task { @MainActor in
                 await self?.handleCapturedBuffer(buffer)
@@ -117,6 +133,7 @@ public final class CaptionSessionController: ObservableObject {
         microphoneCapture.onBuffer = nil
         activeASRClient = nil
         chunkPipeline.reset()
+        try? recorder.finish()
         state = .idle
     }
 
@@ -169,11 +186,18 @@ public final class CaptionSessionController: ObservableObject {
         }
 
         segments.append(segment)
+
+        do {
+            try recorder.append(segment: segment)
+        } catch {
+            lastError = error.localizedDescription
+        }
     }
 
     private func fail(with error: Error) {
         lastError = error.localizedDescription
         state = .failed(error.localizedDescription)
         microphoneCapture.stop()
+        try? recorder.finish()
     }
 }

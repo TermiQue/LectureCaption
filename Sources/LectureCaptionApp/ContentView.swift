@@ -76,6 +76,15 @@ struct ContentView: View {
                     .foregroundStyle(.red)
             }
 
+            if let currentRecordURL = controller.currentRecordURL {
+                Text("记录：\(currentRecordURL.path)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+            }
+
             Divider()
 
             ScrollView {
