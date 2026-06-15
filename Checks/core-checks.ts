@@ -1,5 +1,9 @@
 import { AudioChunkPipeline, containsSpeech, encodeWav, resampleLinear } from "../src/shared/audio";
-import { extractTranscriptionText, summarizeResponseShape } from "../src/shared/asr-response";
+import {
+  extractSiliconFlowErrorMessage,
+  extractTranscriptionText,
+  summarizeResponseShape
+} from "../src/shared/asr-response";
 import { cleanRecognizedText } from "../src/shared/text";
 import type { CaptionConfiguration } from "../src/shared/types";
 import { formatTimestamp } from "../src/shared/types";
@@ -74,6 +78,14 @@ function checkASRResponseParsing(): void {
   expect(
     extractTranscriptionText({ choices: [{ message: { content: "消息文本" } }] }) === "消息文本",
     "Should parse choice message content"
+  );
+  expect(
+    extractTranscriptionText({ code: 20012, message: "Bad request", data: "not transcription" }) === null,
+    "Should not parse SiliconFlow error data as transcription"
+  );
+  expect(
+    extractSiliconFlowErrorMessage({ code: 20012, message: "Bad request", data: "details" })?.includes("Bad request") === true,
+    "Should extract SiliconFlow error message"
   );
   expect(
     summarizeResponseShape({ data: { result: "x" }, code: 200 }).includes("data:object"),

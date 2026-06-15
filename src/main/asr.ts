@@ -1,5 +1,9 @@
 import { loadAPIKey } from "./settings-store";
-import { extractTranscriptionText, summarizeResponseShape } from "../shared/asr-response";
+import {
+  extractSiliconFlowErrorMessage,
+  extractTranscriptionText,
+  summarizeResponseShape
+} from "../shared/asr-response";
 import type { ASRResult, TranscriptionRequest } from "../shared/types";
 
 const MOCK_RESPONSES = [
@@ -57,21 +61,27 @@ async function siliconFlowTranscribe(request: TranscriptionRequest): Promise<ASR
   });
 
   const responseText = await response.text();
+  const traceId = response.headers.get("x-siliconcloud-trace-id");
 
   if (!response.ok) {
-    throw new Error(`语音识别请求失败：HTTP ${response.status} ${responseText}`);
+    throw new Error(formatASRError(`HTTP ${response.status} ${responseText}`, traceId));
   }
 
   let json: unknown;
   try {
     json = JSON.parse(responseText);
   } catch {
-    throw new Error(`语音识别服务返回了非 JSON 响应：${responseText.slice(0, 160)}`);
+    throw new Error(formatASRError(`语音识别服务返回了非 JSON 响应：${responseText.slice(0, 160)}`, traceId));
+  }
+
+  const serviceError = extractSiliconFlowErrorMessage(json);
+  if (serviceError) {
+    throw new Error(formatASRError(`语音识别服务返回错误：${serviceError}`, traceId));
   }
 
   const text = extractTranscriptionText(json);
   if (!text || text.trim().length === 0) {
-    throw new Error(`语音识别响应中缺少可解析文本字段：${summarizeResponseShape(json)}`);
+    throw new Error(formatASRError(`语音识别响应中缺少可解析文本字段：${summarizeResponseShape(json)}`, traceId));
   }
 
   return {
@@ -108,4 +118,8 @@ function delay(milliseconds: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, milliseconds);
   });
+}
+
+function formatASRError(message: string, traceId: string | null): string {
+  return traceId ? `${message} trace_id=${traceId}` : message;
 }

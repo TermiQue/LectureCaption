@@ -1,9 +1,38 @@
 type JsonRecord = Record<string, unknown>;
 
 export function extractTranscriptionText(payload: unknown): string | null {
+  if (isSiliconFlowErrorPayload(payload)) {
+    return null;
+  }
+
   const candidates = collectStringCandidates(payload);
   const text = candidates.find((candidate) => candidate.trim().length > 0);
   return text?.trim() ?? null;
+}
+
+export function extractSiliconFlowErrorMessage(payload: unknown): string | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return null;
+  }
+
+  const record = payload as JsonRecord;
+  if (!("code" in record) && !("message" in record)) {
+    return null;
+  }
+
+  if (typeof record.text === "string" && record.text.trim().length > 0) {
+    return null;
+  }
+
+  const parts: string[] = [];
+  if (typeof record.code === "number" || typeof record.code === "string") {
+    parts.push(`code=${record.code}`);
+  }
+  if (typeof record.message === "string" && record.message.trim().length > 0) {
+    parts.push(record.message.trim());
+  }
+
+  return parts.length > 0 ? parts.join(" ") : "SiliconFlow 返回了错误结构";
 }
 
 export function summarizeResponseShape(payload: unknown): string {
@@ -99,6 +128,10 @@ function collectStringCandidates(payload: unknown): string[] {
   }
 
   return candidates;
+}
+
+function isSiliconFlowErrorPayload(payload: unknown): boolean {
+  return extractSiliconFlowErrorMessage(payload) !== null;
 }
 
 function appendString(target: string[], value: unknown): void {
