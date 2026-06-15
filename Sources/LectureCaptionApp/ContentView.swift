@@ -1,0 +1,113 @@
+import LectureCaptionCore
+import SwiftUI
+
+struct ContentView: View {
+    @EnvironmentObject private var controller: CaptionSessionController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            header
+            controls
+            transcriptPreview
+            Spacer(minLength: 0)
+        }
+        .padding(24)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("LectureCaption")
+                .font(.system(size: 32, weight: .semibold))
+            Text("实时麦克风字幕 · 云端 ASR · Markdown 记录")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var controls: some View {
+        HStack(spacing: 12) {
+            Button {
+                Task { await controller.start() }
+            } label: {
+                Label("开始", systemImage: "record.circle")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(controller.state == .running)
+
+            Button {
+                controller.pauseOrResume()
+            } label: {
+                Label(controller.state == .paused ? "继续" : "暂停", systemImage: controller.state == .paused ? "play.circle" : "pause.circle")
+            }
+            .disabled(controller.state == .idle || controller.state == .stopping)
+
+            Button {
+                Task { await controller.stop() }
+            } label: {
+                Label("结束并保存", systemImage: "stop.circle")
+            }
+            .disabled(controller.state == .idle || controller.state == .stopping)
+        }
+    }
+
+    private var transcriptPreview: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label(controller.state.displayName, systemImage: controller.state.systemImage)
+                    .font(.headline)
+                Spacer()
+                Text(controller.selectedModel.displayName)
+                    .foregroundStyle(.secondary)
+            }
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if controller.segments.isEmpty {
+                        Text("等待识别内容")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 24)
+                    } else {
+                        ForEach(controller.segments) { segment in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(segment.formattedStartTime)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text(segment.cleanedText)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(16)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+private extension CaptionSessionState {
+    var displayName: String {
+        switch self {
+        case .idle: "未开始"
+        case .running: "识别中"
+        case .paused: "已暂停"
+        case .stopping: "正在保存"
+        case .failed: "发生错误"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .idle: "circle"
+        case .running: "waveform"
+        case .paused: "pause.circle"
+        case .stopping: "square.and.arrow.down"
+        case .failed: "exclamationmark.triangle"
+        }
+    }
+}

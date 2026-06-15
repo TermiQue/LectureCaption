@@ -1,0 +1,23 @@
+.DS_Store
+.build/
+.swiftpm/
+DerivedData/
+*.xcuserdata/
+*.xcuserstate
+*.moved-aside
+
+# LectureCaption runtime artifacts
+Recordings/
+Transcripts/
+TemporaryAudio/
+*.wav
+*.caf
+*.m4a
+*.mp3
+*.log
+
+# Secrets and local configuration
+.env
+.env.*
+Secrets.plist
+APIKeys.plist
