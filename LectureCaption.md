@@ -83,7 +83,7 @@ export class FunAsrSession {
 **`src/shared/types.ts`**
 
 - `ASRModel` → `"fun-asr-realtime-2026-02-28"`（单值）
-- `CaptionConfiguration`：删 `chunkDuration`/`overlapDuration`/`vadThreshold`；留 `targetSampleRate`(16000)、`maxCaptionLines`；新增 `maxSentenceSilence`(700)、`languageHint`("zh")
+- `CaptionConfiguration`：删 `chunkDuration`/`overlapDuration`/`vadThreshold`/`maxCaptionLines`；留 `targetSampleRate`(16000)；新增 `maxSentenceSilence`(700)、`languageHint`("zh")；字幕窗口行数由实际窗口尺寸和字号自动计算
 - 删 `AudioChunkMetadata`/`AudioChunk`/`TranscriptionRequest`/`ASRResult`
 - `CaptionSegment` 简化为 `{ id, startTime, endTime, text }`
 - 新增 `AsrSessionConfig`、`RealtimeEvent`（见下）

@@ -250,6 +250,9 @@ button:disabled {
 }
 
 .caption-overlay {
+  --caption-font-size: 28px;
+  --caption-font-weight: 650;
+  --caption-line-height: 34px;
   width: 100vw;
   height: 100vh;
   display: flex;
@@ -268,7 +271,7 @@ button:disabled {
   margin: 0;
   width: 100%;
   text-align: left;
-  line-height: 34px;
+  line-height: var(--caption-line-height);
 }
 
 .caption-placeholder {
@@ -282,9 +285,9 @@ button:disabled {
 
 .caption-line {
   color: white;
-  font-size: 28px;
-  font-weight: 650;
-  height: 34px;
+  font-size: var(--caption-font-size);
+  font-weight: var(--caption-font-weight);
+  height: var(--caption-line-height);
   overflow: hidden;
   text-overflow: clip;
   white-space: nowrap;

@@ -4,7 +4,6 @@ export type ASRModel = "fun-asr-realtime-2026-02-28";
 
 export interface CaptionConfiguration {
   targetSampleRate: number;
-  maxCaptionLines: number;
   maxSentenceSilence: number;
   languageHint: string;
 }
@@ -47,7 +46,7 @@ export interface TranscriptMetadata {
 }
 
 export interface CaptionWindowPayload {
-  lines: string[];
+  text: string;
   state: CaptionSessionState;
 }
 
@@ -61,7 +60,6 @@ export type RealtimeEvent =
 
 export const DEFAULT_CONFIGURATION: CaptionConfiguration = {
   targetSampleRate: 16_000,
-  maxCaptionLines: 2,
   maxSentenceSilence: 700,
   languageHint: "zh"
 };

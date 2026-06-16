@@ -23,17 +23,12 @@ export function App() {
   const stateRef = useRef<CaptionSessionState>("idle");
   const segmentsRef = useRef<CaptionSegment[]>([]);
   const recordPathRef = useRef<string | null>(null);
-  const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
 
   useEffect(() => {
     void window.lectureCaption.settings.load().then(setSettings).catch((reason: unknown) => {
       setError(toErrorMessage(reason));
     });
   }, []);
-
-  useEffect(() => {
-    settingsRef.current = settings;
-  }, [settings]);
 
   useEffect(() => {
     stateRef.current = state;
@@ -47,20 +42,20 @@ export function App() {
     recordPathRef.current = recordPath;
   }, [recordPath]);
 
-  const recentCaptionLines = useMemo(
-    () => buildCaptionLines(segments, currentPartial, settings.configuration.maxCaptionLines),
-    [currentPartial, segments, settings.configuration.maxCaptionLines]
+  const captionStreamText = useMemo(
+    () => buildCaptionStreamText(segments, currentPartial),
+    [currentPartial, segments]
   );
 
   const updateCaptionWindow = useCallback(
-    (lines = recentCaptionLines, nextState = state) => {
+    (text = captionStreamText, nextState = state) => {
       if (nextState === "running" || nextState === "paused") {
-        void window.lectureCaption.captionWindow.update({ lines, state: nextState });
+        void window.lectureCaption.captionWindow.update({ text, state: nextState });
       } else {
         void window.lectureCaption.captionWindow.hide();
       }
     },
-    [recentCaptionLines, state]
+    [captionStreamText, state]
   );
 
   useEffect(() => {
@@ -93,12 +88,8 @@ export function App() {
       if (event.kind === "partial") {
         const nextPartial = event.text;
         setCurrentPartial(nextPartial);
-        const lines = buildCaptionLines(
-          segmentsRef.current,
-          nextPartial,
-          settingsRef.current.configuration.maxCaptionLines
-        );
-        void window.lectureCaption.captionWindow.update({ lines, state: stateRef.current });
+        const text = buildCaptionStreamText(segmentsRef.current, nextPartial);
+        void window.lectureCaption.captionWindow.update({ text, state: stateRef.current });
         return;
       }
 
@@ -118,8 +109,8 @@ export function App() {
           void window.lectureCaption.transcript.append(recordPathRef.current, segment).catch(fail);
         }
 
-        const lines = buildCaptionLines(nextSegments, null, settingsRef.current.configuration.maxCaptionLines);
-        void window.lectureCaption.captionWindow.update({ lines, state: stateRef.current });
+        const text = buildCaptionStreamText(nextSegments, null);
+        void window.lectureCaption.captionWindow.update({ text, state: stateRef.current });
         return;
       }
 
@@ -183,7 +174,7 @@ export function App() {
 
       sessionRef.current = microphoneSession;
       await microphoneSession.start();
-      await window.lectureCaption.captionWindow.show({ lines: [], state: "running" });
+      await window.lectureCaption.captionWindow.show({ text: "", state: "running" });
     } catch (reason) {
       fail(reason);
     }
@@ -194,7 +185,7 @@ export function App() {
       sessionRef.current?.setPaused(true);
       setState("paused");
       stateRef.current = "paused";
-      updateCaptionWindow(recentCaptionLines, "paused");
+      updateCaptionWindow(captionStreamText, "paused");
       return;
     }
 
@@ -202,9 +193,9 @@ export function App() {
       sessionRef.current?.setPaused(false);
       setState("running");
       stateRef.current = "running";
-      updateCaptionWindow(recentCaptionLines, "running");
+      updateCaptionWindow(captionStreamText, "running");
     }
-  }, [recentCaptionLines, updateCaptionWindow]);
+  }, [captionStreamText, updateCaptionWindow]);
 
   const stop = useCallback(async () => {
     if (stateRef.current === "idle") {
@@ -294,59 +285,34 @@ export function App() {
   );
 }
 
-function buildCaptionLines(
-  segments: CaptionSegment[],
-  currentPartial: string | null,
-  maxCaptionLines: number
-): string[] {
-  const lines = segments.flatMap((segment) => splitCaptionText(segment.text));
+function buildCaptionStreamText(segments: CaptionSegment[], currentPartial: string | null): string {
+  const parts = segments.map((segment) => segment.text);
   if (currentPartial) {
-    lines.push(...splitCaptionText(currentPartial));
+    parts.push(currentPartial);
   }
 
-  return lines.slice(-maxCaptionLines);
+  return parts.reduce((stream, part) => appendToCaptionStream(stream, part), "");
 }
 
-function splitCaptionText(text: string): string[] {
-  const normalized = text.replace(/\s+/g, " ").trim();
-  if (!normalized) {
-    return [];
+function appendToCaptionStream(stream: string, part: string): string {
+  const normalizedPart = part.replace(/\s+/g, " ").trim();
+  if (!normalizedPart) {
+    return stream;
   }
 
-  const lines: string[] = [];
-  let currentLine = "";
-  let currentWidth = 0;
-  const maxWidth = 27;
-
-  for (const char of normalized) {
-    const width = visualWidth(char);
-    if (currentLine && currentWidth + width > maxWidth) {
-      lines.push(currentLine);
-      currentLine = "";
-      currentWidth = 0;
-    }
-
-    currentLine += char;
-    currentWidth += width;
+  if (!stream) {
+    return normalizedPart;
   }
 
-  if (currentLine) {
-    lines.push(currentLine);
-  }
-
-  return lines;
+  return shouldInsertStreamSpace(stream, normalizedPart) ? `${stream} ${normalizedPart}` : `${stream}${normalizedPart}`;
 }
 
-function visualWidth(char: string): number {
-  if (/[\u{4E00}-\u{9FFF}\u{3040}-\u{30FF}\u{AC00}-\u{D7AF}]/u.test(char)) {
-    return 1;
+function shouldInsertStreamSpace(left: string, right: string): boolean {
+  if (/^[，。！？；：、,.!?;:]/.test(right)) {
+    return false;
   }
 
-  if (char === " ") {
-    return 0.35;
-  }
-
-  return 0.55;
+  return /[A-Za-z0-9.!?]$/.test(left) && /^[A-Za-z0-9]/.test(right);
 }
 
 function stateLabel(state: CaptionSessionState): string {

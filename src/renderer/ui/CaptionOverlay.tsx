@@ -1,17 +1,58 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { CaptionWindowPayload } from "../../shared/types";
 
+interface CaptionLayout {
+  font: string;
+  lineWidth: number;
+  maxLines: number;
+}
+
+const DEFAULT_LAYOUT: CaptionLayout = {
+  font: "650 28px Inter, sans-serif",
+  lineWidth: 764,
+  maxLines: 2
+};
+
 export function CaptionOverlay() {
-  const [payload, setPayload] = useState<CaptionWindowPayload>({ lines: [], state: "idle" });
+  const [payload, setPayload] = useState<CaptionWindowPayload>({ text: "", state: "idle" });
+  const [layout, setLayout] = useState<CaptionLayout>(DEFAULT_LAYOUT);
+  const overlayRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => window.lectureCaption.captionWindow.onUpdate(setPayload), []);
 
+  useEffect(() => {
+    const element = overlayRef.current;
+    if (!element) {
+      return;
+    }
+
+    const updateLayout = (): void => {
+      setLayout((previous) => {
+        const next = measureCaptionLayout(element);
+        return isSameLayout(previous, next) ? previous : next;
+      });
+    };
+
+    updateLayout();
+    const observer = new ResizeObserver(updateLayout);
+    observer.observe(element);
+
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+
+  const visibleLines = useMemo(
+    () => wrapCaptionStream(payload.text, layout),
+    [layout, payload.text]
+  );
+
   return (
-    <main className="caption-overlay">
-      {payload.lines.length === 0 ? (
+    <main className="caption-overlay" ref={overlayRef}>
+      {visibleLines.length === 0 ? (
         <p className="caption-placeholder">{payload.state === "paused" ? "已暂停" : "Listening..."}</p>
       ) : (
-        payload.lines.map((line, index) => (
+        visibleLines.map((line, index) => (
           <p className="caption-line" key={`${index}-${line}`}>
             {line}
           </p>
@@ -19,4 +60,87 @@ export function CaptionOverlay() {
       )}
     </main>
   );
+}
+
+function measureCaptionLayout(element: HTMLElement): CaptionLayout {
+  const style = window.getComputedStyle(element);
+  const paddingX = parsePixels(style.paddingLeft) + parsePixels(style.paddingRight);
+  const paddingY = parsePixels(style.paddingTop) + parsePixels(style.paddingBottom);
+  const gap = parsePixels(style.rowGap || style.gap);
+  const textMetrics = measureCaptionTextStyle(element);
+  const lineWidth = Math.max(1, element.clientWidth - paddingX);
+  const contentHeight = Math.max(1, element.clientHeight - paddingY);
+  const maxLines = Math.max(1, Math.floor((contentHeight + gap) / (textMetrics.lineHeight + gap)));
+
+  return {
+    font: textMetrics.font,
+    lineWidth,
+    maxLines
+  };
+}
+
+function measureCaptionTextStyle(element: HTMLElement): { font: string; lineHeight: number } {
+  const probe = document.createElement("p");
+  probe.className = "caption-line";
+  probe.textContent = "测";
+  probe.style.position = "absolute";
+  probe.style.visibility = "hidden";
+  probe.style.pointerEvents = "none";
+  element.appendChild(probe);
+
+  try {
+    const style = window.getComputedStyle(probe);
+    const fontSize = parsePixels(style.fontSize) || 28;
+    const lineHeight = parsePixels(style.lineHeight) || fontSize * 1.2;
+    const fontWeight = style.fontWeight || "650";
+    return {
+      font: `${fontWeight} ${fontSize}px ${style.fontFamily}`,
+      lineHeight
+    };
+  } finally {
+    probe.remove();
+  }
+}
+
+function wrapCaptionStream(text: string, layout: CaptionLayout): string[] {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  if (!normalized) {
+    return [];
+  }
+
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d");
+  if (!context) {
+    return [normalized].slice(-layout.maxLines);
+  }
+
+  context.font = layout.font;
+  const source = normalized.slice(-4_000);
+  const wrappedLines: string[] = [];
+  let currentLine = "";
+
+  for (const char of source) {
+    const candidate = currentLine + char;
+    if (currentLine && context.measureText(candidate).width > layout.lineWidth) {
+      wrappedLines.push(currentLine.trimStart());
+      currentLine = char.trimStart();
+    } else {
+      currentLine = candidate;
+    }
+  }
+
+  if (currentLine) {
+    wrappedLines.push(currentLine.trimStart());
+  }
+
+  return wrappedLines.slice(-layout.maxLines);
+}
+
+function parsePixels(value: string): number {
+  const parsed = Number.parseFloat(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function isSameLayout(left: CaptionLayout, right: CaptionLayout): boolean {
+  return left.font === right.font && left.lineWidth === right.lineWidth && left.maxLines === right.maxLines;
 }
