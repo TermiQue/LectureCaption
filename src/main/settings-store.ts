@@ -2,12 +2,16 @@ import { app, safeStorage } from "electron";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DEFAULT_SETTINGS, type AppSettings, type SaveSettingsInput } from "../shared/types";
+import { sanitizeCaptionWindowSettings } from "../shared/caption-window-settings";
 
 interface SettingsFile {
   selectedModel?: string;
   usesMockASR?: boolean;
   audioInputDeviceId?: string;
+  audioSourceKind?: string;
   configuration?: Partial<AppSettings["configuration"]>;
+  captionWindow?: Partial<AppSettings["captionWindow"]>;
+  hotwords?: string;
   encryptedApiKey?: string;
 }
 
@@ -20,10 +24,13 @@ export async function loadSettings(): Promise<AppSettings> {
     selectedModel: file.selectedModel === DEFAULT_SETTINGS.selectedModel ? file.selectedModel : DEFAULT_SETTINGS.selectedModel,
     usesMockASR: file.usesMockASR ?? DEFAULT_SETTINGS.usesMockASR,
     audioInputDeviceId: file.audioInputDeviceId ?? DEFAULT_SETTINGS.audioInputDeviceId,
+    audioSourceKind: file.audioSourceKind === "system" ? "system" : "microphone",
     configuration: {
       ...DEFAULT_SETTINGS.configuration,
       ...file.configuration
     },
+    captionWindow: sanitizeCaptionWindowSettings(file.captionWindow),
+    hotwords: file.hotwords ?? DEFAULT_SETTINGS.hotwords,
     hasApiKey: Boolean(file.encryptedApiKey)
   };
 }
@@ -34,7 +41,10 @@ export async function saveSettings(input: SaveSettingsInput): Promise<AppSetting
     selectedModel: input.selectedModel,
     usesMockASR: input.usesMockASR,
     audioInputDeviceId: input.audioInputDeviceId,
+    audioSourceKind: input.audioSourceKind,
     configuration: input.configuration,
+    captionWindow: sanitizeCaptionWindowSettings(input.captionWindow),
+    hotwords: input.hotwords,
     encryptedApiKey: existing.encryptedApiKey
   };
 
@@ -49,6 +59,21 @@ export async function saveSettings(input: SaveSettingsInput): Promise<AppSetting
 
   await writeSettingsFile(next);
   return loadSettings();
+}
+
+export async function updateCaptionWindowSettings(
+  captionWindow: Partial<AppSettings["captionWindow"]>
+): Promise<AppSettings["captionWindow"]> {
+  const existing = await readSettingsFile();
+  const nextCaptionWindow = sanitizeCaptionWindowSettings({
+    ...existing.captionWindow,
+    ...captionWindow
+  });
+  await writeSettingsFile({
+    ...existing,
+    captionWindow: nextCaptionWindow
+  });
+  return nextCaptionWindow;
 }
 
 export async function loadAPIKey(): Promise<string> {

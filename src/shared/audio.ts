@@ -36,3 +36,8 @@ export function floatToInt16(samples: Float32Array): Int16Array {
 
   return output;
 }
+
+export function createSilentPcmFrame(sampleRate: number, durationMs: number): ArrayBuffer {
+  const sampleCount = Math.max(1, Math.round((sampleRate * durationMs) / 1000));
+  return new Int16Array(sampleCount).buffer;
+}

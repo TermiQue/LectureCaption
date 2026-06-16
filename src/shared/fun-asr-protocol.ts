@@ -5,6 +5,7 @@ export interface FunAsrRunTaskConfig {
   sampleRate: number;
   maxSentenceSilence: number;
   languageHint: string;
+  hotwords?: string[];
 }
 
 interface FunAsrSentence {
@@ -17,6 +18,17 @@ interface FunAsrSentence {
 }
 
 export function buildRunTask(taskId: string, config: FunAsrRunTaskConfig): Record<string, unknown> {
+  const parameters: Record<string, unknown> = {
+    format: "pcm",
+    sample_rate: config.sampleRate,
+    max_sentence_silence: config.maxSentenceSilence,
+    language_hints: [config.languageHint]
+  };
+
+  if (config.hotwords && config.hotwords.length > 0) {
+    parameters.hotwords = config.hotwords;
+  }
+
   return {
     header: {
       action: "run-task",
@@ -28,12 +40,7 @@ export function buildRunTask(taskId: string, config: FunAsrRunTaskConfig): Recor
       task: "asr",
       function: "recognition",
       model: config.model,
-      parameters: {
-        format: "pcm",
-        sample_rate: config.sampleRate,
-        max_sentence_silence: config.maxSentenceSilence,
-        language_hints: [config.languageHint]
-      },
+      parameters,
       input: {}
     }
   };

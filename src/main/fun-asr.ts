@@ -8,9 +8,11 @@ import {
   getHeaderEvent,
   getTaskFailure
 } from "../shared/fun-asr-protocol";
+import { createAppError, normalizeAsrError } from "../shared/errors";
 import type { AsrSessionConfig, RealtimeEvent } from "../shared/types";
 
 const FUN_ASR_ENDPOINT = "wss://dashscope.aliyuncs.com/api-ws/v1/inference";
+const FINISH_TIMEOUT_MS = 2_500;
 const MOCK_RESPONSES = [
   "今天我们主要介绍人工智能在教育中的应用。",
   "首先来看第一个问题，什么是大模型。",
@@ -38,7 +40,7 @@ export function createAsrSession(options: CreateAsrSessionOptions): RealtimeAsrS
   }
 
   if (!options.apiKey) {
-    throw new Error("请先在设置中填写阿里云 DashScope API Key");
+    throw new Error(createAppError("ASR_API_KEY_MISSING").message);
   }
 
   return new FunAsrSession({
@@ -62,6 +64,7 @@ class FunAsrSession implements RealtimeAsrSession {
   private finishPromise: Promise<void> | null = null;
   private resolveFinish: (() => void) | null = null;
   private rejectFinish: ((error: Error) => void) | null = null;
+  private finishTimeoutId: NodeJS.Timeout | null = null;
 
   constructor(options: { apiKey: string; config: AsrSessionConfig; emit: (event: RealtimeEvent) => void }) {
     this.apiKey = options.apiKey;
@@ -91,13 +94,17 @@ class FunAsrSession implements RealtimeAsrSession {
       this.sendJson(buildRunTask(this.taskId, this.config));
     });
     this.ws.on("message", (data) => this.handleMessage(data));
-    this.ws.on("error", (error) => this.fail("websocket-error", error.message));
     this.ws.on("close", () => this.handleClose());
     this.ws.on("unexpected-response", (_request, response) => {
-      this.fail(
-        `http-${response.statusCode ?? "unknown"}`,
-        `阿里云 Fun-ASR 握手失败：HTTP ${response.statusCode ?? "unknown"} ${response.statusMessage ?? ""}`.trim()
-      );
+      const detail = `阿里云 Fun-ASR 握手失败：HTTP ${response.statusCode ?? "unknown"} ${
+        response.statusMessage ?? ""
+      }`.trim();
+      const appError = normalizeAsrError(`http-${response.statusCode ?? "unknown"}`, detail);
+      this.fail(appError.code, appError.message);
+    });
+    this.ws.on("error", (error) => {
+      const appError = normalizeAsrError("websocket-error", error.message);
+      this.fail(appError.code, appError.message);
     });
 
     return this.openPromise;
@@ -131,9 +138,17 @@ class FunAsrSession implements RealtimeAsrSession {
       this.rejectFinish = reject;
     });
 
-    if (this.state === "running") {
-      this.state = "finishing";
+    this.state = "finishing";
+    if (this.ws?.readyState === WebSocket.OPEN) {
       this.sendJson(buildFinishTask(this.taskId));
+    }
+
+    this.finishTimeoutId = setTimeout(() => {
+      this.closeAsFinished(true);
+    }, FINISH_TIMEOUT_MS);
+
+    if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
+      this.closeAsFinished(false);
     }
 
     return this.finishPromise;
@@ -142,6 +157,7 @@ class FunAsrSession implements RealtimeAsrSession {
   abort(): void {
     this.state = "closed";
     this.pendingFrames = [];
+    this.clearFinishTimeout();
     this.ws?.terminate();
     this.resolveOpen?.();
     this.resolveFinish?.();
@@ -159,7 +175,8 @@ class FunAsrSession implements RealtimeAsrSession {
 
     const failure = getTaskFailure(message);
     if (failure) {
-      this.fail(failure.code, failure.message);
+      const appError = normalizeAsrError(failure.code, failure.message);
+      this.fail(appError.code, appError.message);
       return;
     }
 
@@ -183,12 +200,7 @@ class FunAsrSession implements RealtimeAsrSession {
     }
 
     if (eventName === "task-finished") {
-      this.state = "closed";
-      this.pendingFrames = [];
-      this.emit({ kind: "finished" });
-      this.resolveOpen?.();
-      this.resolveFinish?.();
-      this.ws?.close();
+      this.closeAsFinished(false);
     }
   }
 
@@ -197,7 +209,13 @@ class FunAsrSession implements RealtimeAsrSession {
       return;
     }
 
-    this.fail("connection-closed", "阿里云 Fun-ASR 连接已关闭");
+    if (this.state === "finishing") {
+      this.closeAsFinished(false);
+      return;
+    }
+
+    const appError = normalizeAsrError("connection-closed");
+    this.fail(appError.code, appError.message);
   }
 
   private flushPendingFrames(): void {
@@ -233,11 +251,43 @@ class FunAsrSession implements RealtimeAsrSession {
 
     this.state = "failed";
     this.pendingFrames = [];
+    this.clearFinishTimeout();
     const error = new Error(message);
     this.emit({ kind: "failed", code, message });
     this.rejectOpen?.(error);
     this.rejectFinish?.(error);
     this.ws?.terminate();
+  }
+
+  private closeAsFinished(timedOut: boolean): void {
+    if (this.state === "closed") {
+      return;
+    }
+
+    this.clearFinishTimeout();
+    this.state = "closed";
+    this.pendingFrames = [];
+    if (timedOut) {
+      const appError = createAppError("ASR_FINISH_TIMEOUT");
+      this.emit({ kind: "error", code: appError.code, message: appError.message });
+      this.ws?.terminate();
+    } else {
+      this.ws?.close();
+    }
+    this.emit({ kind: "finished" });
+    this.resolveOpen?.();
+    this.resolveFinish?.();
+    this.resolveOpen = null;
+    this.rejectOpen = null;
+    this.resolveFinish = null;
+    this.rejectFinish = null;
+  }
+
+  private clearFinishTimeout(): void {
+    if (this.finishTimeoutId) {
+      clearTimeout(this.finishTimeoutId);
+      this.finishTimeoutId = null;
+    }
   }
 }
 

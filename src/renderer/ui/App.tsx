@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MicrophoneSession } from "../audio/microphone-session";
 import {
+  DEFAULT_RUNTIME_STATS,
   DEFAULT_SETTINGS,
   formatTimestamp,
   modelDisplayName,
   type AppSettings,
+  type AsrRuntimeStats,
   type CaptionSegment,
   type CaptionSessionState,
   type RealtimeEvent
 } from "../../shared/types";
+import { appErrorFromUnknown, normalizeAsrError, normalizeMicrophoneError } from "../../shared/errors";
+import { hotwordCount, parseHotwords } from "../../shared/hotwords";
 import { SettingsDialog } from "./SettingsDialog";
 
 export function App() {
@@ -21,10 +25,13 @@ export function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [inputLevel, setInputLevel] = useState(0);
   const [audioInputDevices, setAudioInputDevices] = useState<MediaDeviceInfo[]>([]);
+  const [runtimeStats, setRuntimeStats] = useState<AsrRuntimeStats>(DEFAULT_RUNTIME_STATS);
   const sessionRef = useRef<MicrophoneSession | null>(null);
   const stateRef = useRef<CaptionSessionState>("idle");
   const segmentsRef = useRef<CaptionSegment[]>([]);
   const recordPathRef = useRef<string | null>(null);
+  const transcriptPanelRef = useRef<HTMLDivElement | null>(null);
+  const shouldAutoScrollTranscriptRef = useRef(true);
 
   useEffect(() => {
     void window.lectureCaption.settings.load().then(setSettings).catch((reason: unknown) => {
@@ -69,24 +76,36 @@ export function App() {
     () => getAudioInputLabel(settings.audioInputDeviceId, audioInputDevices),
     [audioInputDevices, settings.audioInputDeviceId]
   );
+  const visibleSegments = useMemo(() => segments.slice(-300), [segments]);
 
   const updateCaptionWindow = useCallback(
     (text = captionStreamText, nextState = state) => {
-      if (nextState === "running" || nextState === "paused") {
-        void window.lectureCaption.captionWindow.update({ text, state: nextState });
+      if (nextState === "connecting" || nextState === "running" || nextState === "paused") {
+        void window.lectureCaption.captionWindow.update({ text, state: nextState, settings: settings.captionWindow });
       } else {
         void window.lectureCaption.captionWindow.hide();
       }
     },
-    [captionStreamText, state]
+    [captionStreamText, settings.captionWindow, state]
   );
 
   useEffect(() => {
     updateCaptionWindow();
   }, [updateCaptionWindow]);
 
+  useEffect(() => {
+    if (!shouldAutoScrollTranscriptRef.current) {
+      return;
+    }
+
+    const element = transcriptPanelRef.current;
+    if (element) {
+      element.scrollTop = element.scrollHeight;
+    }
+  }, [currentPartial, segments]);
+
   const fail = useCallback((reason: unknown) => {
-    const message = toErrorMessage(reason);
+    const message = appErrorFromUnknown(reason).message;
     setError(message);
     setState("failed");
     stateRef.current = "failed";
@@ -100,12 +119,24 @@ export function App() {
 
   const handleRealtimeEvent = useCallback(
     (event: RealtimeEvent) => {
+      if (event.kind === "stats") {
+        setRuntimeStats(event.stats);
+        return;
+      }
+
+      if (stateRef.current === "stopping" && (event.kind === "failed" || event.kind === "error")) {
+        return;
+      }
+
       if (stateRef.current === "idle" && event.kind !== "started") {
         return;
       }
 
       if (event.kind === "started") {
         setError(null);
+        setState("running");
+        stateRef.current = "running";
+        updateCaptionWindow(captionStreamText, "running");
         return;
       }
 
@@ -139,15 +170,15 @@ export function App() {
       }
 
       if (event.kind === "failed") {
-        fail(new Error(`${event.code}: ${event.message}`));
+        fail(normalizeAsrError(event.code, event.message));
         return;
       }
 
       if (event.kind === "error") {
-        fail(new Error(event.message));
+        fail(event.code ? normalizeAsrError(event.code, event.message) : new Error(event.message));
       }
     },
-    [fail]
+    [captionStreamText, fail, updateCaptionWindow]
   );
 
   useEffect(() => window.lectureCaption.asr.onEvent(handleRealtimeEvent), [handleRealtimeEvent]);
@@ -167,15 +198,23 @@ export function App() {
     setCurrentPartial(null);
     setInputLevel(0);
     setError(null);
-    setState("running");
-    stateRef.current = "running";
+    setRuntimeStats({
+      ...DEFAULT_RUNTIME_STATS,
+      connectionState: "connecting",
+      sessionStartedAt: Date.now()
+    });
+    setState("connecting");
+    stateRef.current = "connecting";
 
     try {
+      await window.lectureCaption.captionWindow.show({ text: "", state: "connecting", settings: settings.captionWindow });
       const path = await window.lectureCaption.transcript.start({
         startedAt: new Date().toISOString(),
         model: settings.selectedModel,
         audioSource: audioInputLabel,
-        configuration: settings.configuration
+        audioSourceKind: settings.audioSourceKind,
+        configuration: settings.configuration,
+        hotwordCount: hotwordCount(settings.hotwords)
       });
       setRecordPath(path);
       recordPathRef.current = path;
@@ -185,23 +224,27 @@ export function App() {
         usesMockASR: settings.usesMockASR,
         maxSentenceSilence: settings.configuration.maxSentenceSilence,
         languageHint: settings.configuration.languageHint,
-        sampleRate: settings.configuration.targetSampleRate
+        sampleRate: settings.configuration.targetSampleRate,
+        hotwords: parseHotwords(settings.hotwords)
       });
+
+      setState("running");
+      stateRef.current = "running";
 
       const microphoneSession = new MicrophoneSession(settings.configuration, settings.audioInputDeviceId, {
         onFrame: (frame) => {
-          if (stateRef.current === "running") {
+          if (stateRef.current === "running" || stateRef.current === "paused") {
             window.lectureCaption.asr.pushAudio(frame);
           }
         },
         onLevel: setInputLevel,
-        onError: fail
+        onError: (microphoneError) => fail(normalizeMicrophoneError(microphoneError))
       });
 
       sessionRef.current = microphoneSession;
       await microphoneSession.start();
       void loadAudioInputDevices();
-      await window.lectureCaption.captionWindow.show({ text: "", state: "running" });
+      await window.lectureCaption.captionWindow.show({ text: "", state: "running", settings: settings.captionWindow });
     } catch (reason) {
       fail(reason);
     }
@@ -233,16 +276,20 @@ export function App() {
     setState("stopping");
     stateRef.current = "stopping";
 
-    await sessionRef.current?.stop();
-    sessionRef.current = null;
-    await withTimeout(window.lectureCaption.asr.finish(), 3_000);
-    await window.lectureCaption.transcript.finish();
-    await window.lectureCaption.captionWindow.hide();
+    try {
+      await sessionRef.current?.stop();
+      sessionRef.current = null;
+      await withTimeout(window.lectureCaption.asr.finish(), 4_000);
+      await window.lectureCaption.transcript.finish();
+      await window.lectureCaption.captionWindow.hide();
 
-    setCurrentPartial(null);
-    setInputLevel(0);
-    setState("idle");
-    stateRef.current = "idle";
+      setCurrentPartial(null);
+      setInputLevel(0);
+      setState("idle");
+      stateRef.current = "idle";
+    } catch (reason) {
+      fail(reason);
+    }
   }, []);
 
   const handleSaveSettings = useCallback((nextSettings: AppSettings) => {
@@ -265,7 +312,7 @@ export function App() {
         <button className="primary-button" type="button" onClick={() => void start()} disabled={state !== "idle" && state !== "failed"}>
           开始
         </button>
-        <button className="secondary-button" type="button" onClick={pauseOrResume} disabled={state === "idle" || state === "stopping"}>
+        <button className="secondary-button" type="button" onClick={pauseOrResume} disabled={state !== "running" && state !== "paused"}>
           {state === "paused" ? "继续" : "暂停"}
         </button>
         <button className="secondary-button" type="button" onClick={() => void stop()} disabled={state === "idle" || state === "stopping"}>
@@ -280,6 +327,14 @@ export function App() {
         </div>
         {error ? <p className="error-text">{error}</p> : null}
         {recordPath ? <p className="record-path">记录：{recordPath}</p> : null}
+        <div className="runtime-grid">
+          <Metric label="WebSocket" value={connectionStateLabel(runtimeStats.connectionState)} />
+          <Metric label="已发送音频" value={formatAudioSeconds(runtimeStats.sentBytes, settings.configuration.targetSampleRate)} />
+          <Metric label="音频帧" value={String(runtimeStats.sentFrameCount)} />
+          <Metric label="Partial" value={String(runtimeStats.partialCount)} />
+          <Metric label="Final" value={String(runtimeStats.finalCount)} />
+          <Metric label="最近事件" value={formatRelativeTime(runtimeStats.lastEventReceivedAt)} />
+        </div>
         <div className="audio-monitor">
           <div className="audio-source">
             <span>输入来源</span>
@@ -292,12 +347,17 @@ export function App() {
         </div>
       </section>
 
-      <section className="transcript-panel">
+      <section className="transcript-panel" ref={transcriptPanelRef} onScroll={() => {
+        shouldAutoScrollTranscriptRef.current = isNearBottom(transcriptPanelRef.current);
+      }}>
         {segments.length === 0 && !currentPartial ? (
           <div className="empty-state">等待识别内容</div>
         ) : (
           <div className="segment-list">
-            {segments.map((segment) => (
+            {segments.length > visibleSegments.length ? (
+              <div className="list-truncation">仅显示最近 {visibleSegments.length} 段，完整内容已保存到 Markdown。</div>
+            ) : null}
+            {visibleSegments.map((segment) => (
               <article className="segment" key={segment.id}>
                 <time>{formatTimestamp(segment.startTime)}</time>
                 <p>{segment.text}</p>
@@ -321,6 +381,15 @@ export function App() {
         />
       ) : null}
     </main>
+  );
+}
+
+function Metric({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="metric">
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </div>
   );
 }
 
@@ -367,6 +436,8 @@ function stateLabel(state: CaptionSessionState): string {
   switch (state) {
     case "idle":
       return "未开始";
+    case "connecting":
+      return "连接中";
     case "running":
       return "识别中";
     case "paused":
@@ -376,6 +447,49 @@ function stateLabel(state: CaptionSessionState): string {
     case "failed":
       return "发生错误";
   }
+}
+
+function connectionStateLabel(state: AsrRuntimeStats["connectionState"]): string {
+  switch (state) {
+    case "idle":
+      return "未连接";
+    case "connecting":
+      return "连接中";
+    case "connected":
+      return "已连接";
+    case "closing":
+      return "正在关闭";
+    case "closed":
+      return "已关闭";
+    case "failed":
+      return "已失败";
+  }
+}
+
+function formatAudioSeconds(sentBytes: number, sampleRate: number): string {
+  const seconds = sentBytes / Math.max(1, sampleRate * 2);
+  return `${seconds.toFixed(seconds >= 10 ? 0 : 1)} 秒`;
+}
+
+function formatRelativeTime(timestamp: number | null): string {
+  if (!timestamp) {
+    return "无";
+  }
+
+  const seconds = Math.max(0, Math.round((Date.now() - timestamp) / 1000));
+  if (seconds < 60) {
+    return `${seconds} 秒前`;
+  }
+
+  return `${Math.floor(seconds / 60)} 分钟前`;
+}
+
+function isNearBottom(element: HTMLElement | null): boolean {
+  if (!element) {
+    return true;
+  }
+
+  return element.scrollHeight - element.scrollTop - element.clientHeight < 32;
 }
 
 async function withTimeout<T>(promise: Promise<T>, milliseconds: number): Promise<T | void> {
@@ -395,5 +509,5 @@ async function withTimeout<T>(promise: Promise<T>, milliseconds: number): Promis
 }
 
 function toErrorMessage(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason);
+  return appErrorFromUnknown(reason).message;
 }

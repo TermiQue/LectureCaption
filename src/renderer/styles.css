@@ -27,7 +27,8 @@ body[data-window="caption"] {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
 }
 
@@ -133,6 +134,37 @@ button:disabled {
   white-space: nowrap;
 }
 
+.runtime-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(120px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.metric {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  border-radius: 8px;
+  background: #f8fafc;
+  padding: 9px 10px;
+}
+
+.metric span,
+.list-truncation {
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.metric strong {
+  overflow: hidden;
+  color: #111827;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .error-text {
   color: #dc2626;
   font-size: 13px;
@@ -203,6 +235,11 @@ button:disabled {
   gap: 14px;
 }
 
+.list-truncation {
+  border-bottom: 1px solid #e5e7eb;
+  padding-bottom: 10px;
+}
+
 .segment {
   margin: 0;
 }
@@ -237,6 +274,8 @@ button:disabled {
 
 .settings-modal {
   width: min(560px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow: auto;
   border-radius: 10px;
   border: 1px solid #dbe3ef;
   background: white;
@@ -289,9 +328,9 @@ button:disabled {
 }
 
 .field input,
-.field select {
+.field select,
+.field textarea {
   width: 100%;
-  min-height: 36px;
   border: 1px solid #d8dee9;
   border-radius: 8px;
   padding: 0 10px;
@@ -299,14 +338,34 @@ button:disabled {
   background: #fff;
 }
 
+.field input,
+.field select {
+  min-height: 36px;
+}
+
+.field textarea {
+  min-height: 120px;
+  padding: 10px;
+  resize: vertical;
+  line-height: 1.45;
+}
+
 .field input[type="range"] {
   padding: 0;
+}
+
+.field-help {
+  margin: 8px 0 0;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .caption-overlay {
   --caption-font-size: 28px;
   --caption-font-weight: 650;
   --caption-line-height: 34px;
+  --caption-opacity: 0.78;
   width: 100vw;
   height: 100vh;
   display: flex;
@@ -316,7 +375,7 @@ button:disabled {
   gap: 8px;
   padding: 18px 28px;
   border-radius: 10px;
-  background: rgb(0 0 0 / 0.72);
+  background: rgb(0 0 0 / var(--caption-opacity));
   color: white;
   cursor: move;
   user-select: none;

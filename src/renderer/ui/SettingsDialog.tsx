@@ -14,11 +14,15 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
   const [selectedModel, setSelectedModel] = useState(settings.selectedModel);
   const [usesMockASR, setUsesMockASR] = useState(settings.usesMockASR);
   const [audioInputDeviceId, setAudioInputDeviceId] = useState(settings.audioInputDeviceId);
+  const [audioSourceKind, setAudioSourceKind] = useState(settings.audioSourceKind);
   const [audioInputDevices, setAudioInputDevices] = useState<MediaDeviceInfo[]>([]);
   const [apiKey, setApiKey] = useState("");
   const [clearApiKey, setClearApiKey] = useState(false);
   const [maxSentenceSilence, setMaxSentenceSilence] = useState(settings.configuration.maxSentenceSilence);
   const [languageHint, setLanguageHint] = useState(settings.configuration.languageHint);
+  const [captionFontSize, setCaptionFontSize] = useState(settings.captionWindow.fontSize);
+  const [captionOpacity, setCaptionOpacity] = useState(settings.captionWindow.opacity);
+  const [hotwords, setHotwords] = useState(settings.hotwords);
   const [error, setError] = useState<string | null>(null);
 
   const loadAudioInputDevices = useCallback(async (): Promise<void> => {
@@ -50,13 +54,20 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
         selectedModel,
         usesMockASR,
         audioInputDeviceId,
+        audioSourceKind,
         clearApiKey,
         apiKey,
         configuration: {
           ...settings.configuration,
           maxSentenceSilence,
           languageHint
-        }
+        },
+        captionWindow: {
+          ...settings.captionWindow,
+          fontSize: captionFontSize,
+          opacity: captionOpacity
+        },
+        hotwords
       });
       onSaved(nextSettings);
       onClose();
@@ -106,6 +117,18 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
           </select>
         </label>
 
+        <label className="field">
+          <span>来源类型</span>
+          <select value={audioSourceKind} onChange={(event) => setAudioSourceKind(event.target.value === "system" ? "system" : "microphone")}>
+            <option value="microphone">麦克风</option>
+            <option value="system">系统声音 / BlackHole</option>
+          </select>
+        </label>
+
+        <p className="field-help">
+          识别电脑内部声音时，请先安装 BlackHole，并在 macOS 音频设置或会议软件中把声音路由到 BlackHole，再在这里选择对应输入设备。
+        </p>
+
         <div className="inline-actions">
           <button className="secondary-button" type="button" onClick={() => void loadAudioInputDevices()}>
             刷新来源
@@ -150,6 +173,41 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
             onChange={(event) => setMaxSentenceSilence(Number(event.target.value))}
           />
         </label>
+
+        <label className="field">
+          <span>字幕字号：{captionFontSize}px</span>
+          <input
+            type="range"
+            min="16"
+            max="56"
+            step="1"
+            value={captionFontSize}
+            onChange={(event) => setCaptionFontSize(Number(event.target.value))}
+          />
+        </label>
+
+        <label className="field">
+          <span>字幕透明度：{Math.round(captionOpacity * 100)}%</span>
+          <input
+            type="range"
+            min="35"
+            max="96"
+            step="1"
+            value={Math.round(captionOpacity * 100)}
+            onChange={(event) => setCaptionOpacity(Number(event.target.value) / 100)}
+          />
+        </label>
+
+        <label className="field">
+          <span>热词表（每行一个）</span>
+          <textarea value={hotwords} rows={6} onChange={(event) => setHotwords(event.target.value)} />
+        </label>
+
+        <div className="inline-actions">
+          <button className="secondary-button" type="button" onClick={() => setHotwords("")}>
+            清空热词
+          </button>
+        </div>
 
         {error ? <p className="error-text">{error}</p> : null}
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import type { CaptionWindowPayload } from "../../shared/types";
 
 interface CaptionLayout {
@@ -47,6 +47,15 @@ export function CaptionOverlay() {
     () => wrapCaptionStream(payload.text, layout),
     [layout, payload.text]
   );
+  const overlayStyle = useMemo(
+    () =>
+      ({
+        "--caption-font-size": `${payload.settings?.fontSize ?? 28}px`,
+        "--caption-line-height": `${Math.round((payload.settings?.fontSize ?? 28) * 1.22)}px`,
+        "--caption-opacity": payload.settings?.opacity ?? 0.78
+      }) as CSSProperties,
+    [payload.settings?.fontSize, payload.settings?.opacity]
+  );
 
   const handlePointerDown = (event: PointerEvent<HTMLElement>): void => {
     if (event.button !== 0) {
@@ -94,13 +103,14 @@ export function CaptionOverlay() {
     <main
       className="caption-overlay"
       ref={overlayRef}
+      style={overlayStyle}
       onPointerCancel={endInteraction}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={endInteraction}
     >
       {visibleLines.length === 0 ? (
-        <p className="caption-placeholder">{payload.state === "paused" ? "已暂停" : "Listening..."}</p>
+        <p className="caption-placeholder">{placeholderForState(payload.state)}</p>
       ) : (
         visibleLines.map((line, index) => (
           <p className="caption-line" key={`${index}-${line}`}>
@@ -110,6 +120,23 @@ export function CaptionOverlay() {
       )}
     </main>
   );
+}
+
+function placeholderForState(state: CaptionWindowPayload["state"]): string {
+  switch (state) {
+    case "connecting":
+      return "连接中...";
+    case "paused":
+      return "已暂停";
+    case "running":
+      return "聆听中...";
+    case "stopping":
+      return "正在保存...";
+    case "failed":
+      return "发生错误";
+    case "idle":
+      return "未开始";
+  }
 }
 
 function measureCaptionLayout(element: HTMLElement): CaptionLayout {

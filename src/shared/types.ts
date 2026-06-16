@@ -1,4 +1,4 @@
-export type CaptionSessionState = "idle" | "running" | "paused" | "stopping" | "failed";
+export type CaptionSessionState = "idle" | "connecting" | "running" | "paused" | "stopping" | "failed";
 
 export type ASRModel = "fun-asr-realtime-2026-02-28";
 
@@ -14,6 +14,7 @@ export interface AsrSessionConfig {
   maxSentenceSilence: number;
   languageHint: string;
   sampleRate: number;
+  hotwords: string[];
 }
 
 export interface CaptionSegment {
@@ -27,7 +28,10 @@ export interface AppSettings {
   selectedModel: ASRModel;
   usesMockASR: boolean;
   audioInputDeviceId: string;
+  audioSourceKind: AudioSourceKind;
   configuration: CaptionConfiguration;
+  captionWindow: CaptionWindowSettings;
+  hotwords: string;
   hasApiKey: boolean;
 }
 
@@ -35,7 +39,10 @@ export interface SaveSettingsInput {
   selectedModel: ASRModel;
   usesMockASR: boolean;
   audioInputDeviceId: string;
+  audioSourceKind: AudioSourceKind;
   configuration: CaptionConfiguration;
+  captionWindow: CaptionWindowSettings;
+  hotwords: string;
   apiKey?: string;
   clearApiKey?: boolean;
 }
@@ -44,12 +51,67 @@ export interface TranscriptMetadata {
   startedAt: string;
   model: ASRModel;
   audioSource: string;
+  audioSourceKind: AudioSourceKind;
   configuration: CaptionConfiguration;
+  hotwordCount: number;
 }
 
 export interface CaptionWindowPayload {
   text: string;
   state: CaptionSessionState;
+  settings?: CaptionWindowSettings;
+}
+
+export type AudioSourceKind = "microphone" | "system" | "unknown";
+
+export interface CaptionWindowSettings {
+  x: number | null;
+  y: number | null;
+  width: number;
+  height: number;
+  fontSize: number;
+  opacity: number;
+}
+
+export interface AsrRuntimeStats {
+  connectionState: "idle" | "connecting" | "connected" | "closing" | "closed" | "failed";
+  sessionStartedAt: number | null;
+  lastAudioSentAt: number | null;
+  lastEventReceivedAt: number | null;
+  sentFrameCount: number;
+  sentBytes: number;
+  partialCount: number;
+  finalCount: number;
+  errorCount: number;
+  lastError: string | null;
+}
+
+export interface TranscriptRefineResult {
+  filePath: string;
+  refinedText: string;
+}
+
+export interface TranscriptSummaryResult {
+  filePath: string;
+  summaryText: string;
+}
+
+export interface HistorySession {
+  id: string;
+  title: string;
+  filePath: string;
+  createdAt: string;
+  model: string;
+  audioSource: string;
+  audioSourceKind: AudioSourceKind;
+  languageHint: string;
+  durationSeconds: number;
+  summary: string;
+  tags: string[];
+}
+
+export interface HistorySearchInput {
+  query: string;
 }
 
 export type RealtimeEvent =
@@ -58,7 +120,8 @@ export type RealtimeEvent =
   | { kind: "final"; sentenceId: number; text: string; beginTimeMs: number; endTimeMs: number }
   | { kind: "finished" }
   | { kind: "failed"; code: string; message: string }
-  | { kind: "error"; message: string };
+  | { kind: "error"; code?: string; message: string }
+  | { kind: "stats"; stats: AsrRuntimeStats };
 
 export const DEFAULT_CONFIGURATION: CaptionConfiguration = {
   targetSampleRate: 16_000,
@@ -66,11 +129,36 @@ export const DEFAULT_CONFIGURATION: CaptionConfiguration = {
   languageHint: "zh"
 };
 
+export const DEFAULT_CAPTION_WINDOW_SETTINGS: CaptionWindowSettings = {
+  x: null,
+  y: null,
+  width: 820,
+  height: 118,
+  fontSize: 28,
+  opacity: 0.78
+};
+
+export const DEFAULT_RUNTIME_STATS: AsrRuntimeStats = {
+  connectionState: "idle",
+  sessionStartedAt: null,
+  lastAudioSentAt: null,
+  lastEventReceivedAt: null,
+  sentFrameCount: 0,
+  sentBytes: 0,
+  partialCount: 0,
+  finalCount: 0,
+  errorCount: 0,
+  lastError: null
+};
+
 export const DEFAULT_SETTINGS: AppSettings = {
   selectedModel: "fun-asr-realtime-2026-02-28",
   usesMockASR: true,
   audioInputDeviceId: "",
+  audioSourceKind: "microphone",
   configuration: DEFAULT_CONFIGURATION,
+  captionWindow: DEFAULT_CAPTION_WINDOW_SETTINGS,
+  hotwords: "",
   hasApiKey: false
 };
 

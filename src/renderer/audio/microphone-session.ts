@@ -44,7 +44,7 @@ export class MicrophoneSession {
     }
 
     this.workletNode.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
-      if (this.paused || !this.audioContext) {
+      if (!this.audioContext) {
         return;
       }
 
@@ -61,6 +61,10 @@ export class MicrophoneSession {
   }
 
   setPaused(paused: boolean): void {
+    if (paused && !this.paused) {
+      this.pendingSamples = [];
+    }
+
     this.paused = paused;
   }
 
@@ -84,7 +88,8 @@ export class MicrophoneSession {
 
   private appendSamples(samples: Float32Array, inputSampleRate: number): void {
     const outputSampleRate = this.configuration.targetSampleRate;
-    const resampled = resampleLinear(samples, inputSampleRate, outputSampleRate);
+    const sourceSamples = this.paused ? new Float32Array(samples.length) : samples;
+    const resampled = resampleLinear(sourceSamples, inputSampleRate, outputSampleRate);
     for (const sample of resampled) {
       this.pendingSamples.push(sample);
     }
@@ -93,7 +98,7 @@ export class MicrophoneSession {
     while (this.pendingSamples.length >= frameSampleCount) {
       const frame = new Float32Array(this.pendingSamples.slice(0, frameSampleCount));
       this.pendingSamples.splice(0, frameSampleCount);
-      this.handlers.onLevel(normalizeLevel(frame));
+      this.handlers.onLevel(this.paused ? 0 : normalizeLevel(frame));
       const pcm = floatToInt16(frame);
       const frameBuffer = new ArrayBuffer(pcm.byteLength);
       new Uint8Array(frameBuffer).set(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
