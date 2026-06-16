@@ -458,7 +458,8 @@ npm run preview
 - Markdown 结构改为「实时转写原文」为主记录段。
 - 新增 `transcript.refine(filePath)`，Main Process 读取 Markdown 后生成「整理后文本」并写回同一文件。
 - 新增 `transcript.summarize(filePath)`，基于整理后文本或原文生成「讲座总结」段。
-- 当前整理与摘要为本地规则实现，不向外部文本模型发送正文；后续可替换为真实文本模型调用层。
+- 有 DashScope API Key 时优先调用 `qwen-plus` 文本模型；请求失败或无 Key 时回退本地规则实现，避免破坏原文记录。
+- 日志不记录后处理 prompt、API Key 或完整正文。
 
 ### 17.5 历史记录与检索
 

@@ -1,3 +1,35 @@
+const DASHSCOPE_CHAT_COMPLETIONS_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions";
+const TEXT_MODEL = "qwen-plus";
+
+export async function refineTranscriptWithModel(markdown: string, hotwords: string[], apiKey: string): Promise<string> {
+  const fallback = refineTranscriptMarkdown(markdown, hotwords);
+  if (!apiKey) {
+    return fallback;
+  }
+
+  return requestTextModel(
+    apiKey,
+    `请将以下讲座实时转写原文整理为可阅读记录。要求：保留原意，修正明显错别字和标点，按主题分段，避免添加原文没有的信息。术语参考：${
+      hotwords.join("、") || "无"
+    }\n\n${extractRawTranscript(markdown)}`
+  ).catch(() => fallback);
+}
+
+export async function summarizeTranscriptWithModel(markdown: string, hotwords: string[], apiKey: string): Promise<string> {
+  const fallback = summarizeTranscriptMarkdown(markdown, hotwords);
+  if (!apiKey) {
+    return fallback;
+  }
+
+  const source = extractSection(markdown, "整理后文本") || extractRawTranscript(markdown);
+  return requestTextModel(
+    apiKey,
+    `请基于以下讲座文本生成结构化中文笔记，必须包含这些二级标题：一、主题概述；二、核心内容；三、关键概念；四、老师强调的内容；五、可能的作业或要求；六、关键词；七、个人待办。术语参考：${
+      hotwords.join("、") || "无"
+    }\n\n${source}`
+  ).catch(() => fallback);
+}
+
 export function refineTranscriptMarkdown(markdown: string, hotwords: string[]): string {
   const rawText = extractRawTranscript(markdown);
   const sentences = splitSentences(rawText);
@@ -141,4 +173,42 @@ function toBulletList(items: string[]): string {
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+async function requestTextModel(apiKey: string, prompt: string): Promise<string> {
+  const response = await fetch(DASHSCOPE_CHAT_COMPLETIONS_URL, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      model: TEXT_MODEL,
+      messages: [
+        {
+          role: "system",
+          content: "你是 LectureCaption 的讲座记录整理助手，只输出用户需要写入 Markdown 的正文。"
+        },
+        {
+          role: "user",
+          content: prompt.slice(0, 60_000)
+        }
+      ],
+      temperature: 0.2
+    })
+  });
+
+  if (!response.ok) {
+    throw new Error(`文本模型请求失败：HTTP ${response.status}`);
+  }
+
+  const data = (await response.json()) as {
+    choices?: Array<{ message?: { content?: unknown } }>;
+  };
+  const content = data.choices?.[0]?.message?.content;
+  if (typeof content !== "string" || content.trim().length === 0) {
+    throw new Error("文本模型响应为空");
+  }
+
+  return content.trim();
 }

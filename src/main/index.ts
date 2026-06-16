@@ -19,7 +19,7 @@ import {
   startTranscript
 } from "./transcript";
 import { logEvent, openLogsDirectory } from "./logger";
-import { refineTranscriptMarkdown, summarizeTranscriptMarkdown } from "./text-refine";
+import { refineTranscriptWithModel, summarizeTranscriptWithModel } from "./text-refine";
 import { parseHotwords } from "../shared/hotwords";
 import {
   deleteHistorySession,
@@ -257,14 +257,14 @@ function registerIpc(): void {
   });
   ipcMain.handle("transcript:refine", async (_event, filePath: string) => {
     const [markdown, settings] = await Promise.all([readTranscript(filePath), loadSettings()]);
-    const refinedText = refineTranscriptMarkdown(markdown, parseHotwords(settings.hotwords));
+    const refinedText = await refineTranscriptWithModel(markdown, parseHotwords(settings.hotwords), await loadAPIKey().catch(() => ""));
     await appendRefinedTranscript(filePath, refinedText);
     void logEvent("transcript.refined", { fileName: filePath.split("/").at(-1) });
     return { filePath, refinedText };
   });
   ipcMain.handle("transcript:summarize", async (_event, filePath: string) => {
     const [markdown, settings] = await Promise.all([readTranscript(filePath), loadSettings()]);
-    const summaryText = summarizeTranscriptMarkdown(markdown, parseHotwords(settings.hotwords));
+    const summaryText = await summarizeTranscriptWithModel(markdown, parseHotwords(settings.hotwords), await loadAPIKey().catch(() => ""));
     await appendSummaryTranscript(filePath, summaryText);
     await updateHistorySummary(filePath, summaryText);
     void logEvent("transcript.summarized", { fileName: filePath.split("/").at(-1) });
