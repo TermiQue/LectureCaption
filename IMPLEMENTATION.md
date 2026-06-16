@@ -28,7 +28,8 @@ Renderer 麦克风采集
 - Mock ASR：不联网即可验证开始、暂停、继续、结束、悬浮窗和写盘流程。
 - 设置页：支持 Mock 开关、DashScope API Key 保存、语言提示、句末静音阈值。
 - API Key 存储：Electron `safeStorage` 加密后写入用户数据目录。
-- 悬浮字幕：透明、无边框、always-on-top、skipTaskbar，并设置为所有 Spaces/全屏桌面可见；视觉尺寸和样式对齐早期 Swift 版字幕面板。
+- 悬浮字幕：透明、无边框、always-on-top、skipTaskbar，并设置为所有 Spaces/全屏桌面可见；视觉尺寸对齐早期 Swift 版字幕面板，字幕文本左对齐流式显示，行满后滚动丢弃最早一行。
+- Dock 交互：点击 Dock 图标会恢复主窗口；点击字幕窗口本身不会唤出主窗口。
 - Markdown 记录：保存到 `~/Documents/LectureCaption/Transcripts`。
 
 ## 关键文件

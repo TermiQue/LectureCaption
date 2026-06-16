@@ -299,12 +299,54 @@ function buildCaptionLines(
   currentPartial: string | null,
   maxCaptionLines: number
 ): string[] {
-  const lines = segments.map((segment) => segment.text);
+  const lines = segments.flatMap((segment) => splitCaptionText(segment.text));
   if (currentPartial) {
-    lines.push(currentPartial);
+    lines.push(...splitCaptionText(currentPartial));
   }
 
   return lines.slice(-maxCaptionLines);
+}
+
+function splitCaptionText(text: string): string[] {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  if (!normalized) {
+    return [];
+  }
+
+  const lines: string[] = [];
+  let currentLine = "";
+  let currentWidth = 0;
+  const maxWidth = 27;
+
+  for (const char of normalized) {
+    const width = visualWidth(char);
+    if (currentLine && currentWidth + width > maxWidth) {
+      lines.push(currentLine);
+      currentLine = "";
+      currentWidth = 0;
+    }
+
+    currentLine += char;
+    currentWidth += width;
+  }
+
+  if (currentLine) {
+    lines.push(currentLine);
+  }
+
+  return lines;
+}
+
+function visualWidth(char: string): number {
+  if (/[\u{4E00}-\u{9FFF}\u{3040}-\u{30FF}\u{AC00}-\u{D7AF}]/u.test(char)) {
+    return 1;
+  }
+
+  if (char === " ") {
+    return 0.35;
+  }
+
+  return 0.55;
 }
 
 function stateLabel(state: CaptionSessionState): string {

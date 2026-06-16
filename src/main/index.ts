@@ -50,6 +50,21 @@ function showMainWindow(): void {
   window.focus();
 }
 
+function isCursorInsideCaptionWindow(): boolean {
+  if (!captionWindow || captionWindow.isDestroyed() || !captionWindow.isVisible()) {
+    return false;
+  }
+
+  const point = screen.getCursorScreenPoint();
+  const bounds = captionWindow.getBounds();
+  return (
+    point.x >= bounds.x &&
+    point.x <= bounds.x + bounds.width &&
+    point.y >= bounds.y &&
+    point.y <= bounds.y + bounds.height
+  );
+}
+
 function createCaptionWindow(): BrowserWindowType {
   if (captionWindow && !captionWindow.isDestroyed()) {
     return captionWindow;
@@ -149,6 +164,10 @@ app.whenReady().then(() => {
   createMainWindow();
 
   app.on("activate", () => {
+    if (isCursorInsideCaptionWindow()) {
+      return;
+    }
+
     showMainWindow();
   });
 });
