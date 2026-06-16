@@ -14,6 +14,7 @@ import {
 import { appErrorFromUnknown, normalizeAsrError, normalizeMicrophoneError } from "../../shared/errors";
 import { hotwordCount, parseHotwords } from "../../shared/hotwords";
 import { SettingsDialog } from "./SettingsDialog";
+import { HistoryView } from "./HistoryView";
 
 export function App() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
@@ -23,9 +24,11 @@ export function App() {
   const [recordPath, setRecordPath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [inputLevel, setInputLevel] = useState(0);
   const [audioInputDevices, setAudioInputDevices] = useState<MediaDeviceInfo[]>([]);
   const [runtimeStats, setRuntimeStats] = useState<AsrRuntimeStats>(DEFAULT_RUNTIME_STATS);
+  const [isProcessingTranscript, setIsProcessingTranscript] = useState(false);
   const sessionRef = useRef<MicrophoneSession | null>(null);
   const stateRef = useRef<CaptionSessionState>("idle");
   const segmentsRef = useRef<CaptionSegment[]>([]);
@@ -296,6 +299,60 @@ export function App() {
     setSettings(nextSettings);
   }, []);
 
+  const openRecord = useCallback(async () => {
+    if (!recordPathRef.current) {
+      return;
+    }
+
+    try {
+      await window.lectureCaption.transcript.open(recordPathRef.current);
+    } catch (reason) {
+      fail(reason);
+    }
+  }, [fail]);
+
+  const showRecordInFolder = useCallback(async () => {
+    if (!recordPathRef.current) {
+      return;
+    }
+
+    try {
+      await window.lectureCaption.transcript.showInFolder(recordPathRef.current);
+    } catch (reason) {
+      fail(reason);
+    }
+  }, [fail]);
+
+  const refineRecord = useCallback(async () => {
+    if (!recordPathRef.current) {
+      return;
+    }
+
+    setIsProcessingTranscript(true);
+    try {
+      await window.lectureCaption.transcript.refine(recordPathRef.current);
+    } catch (reason) {
+      fail(reason);
+    } finally {
+      setIsProcessingTranscript(false);
+    }
+  }, [fail]);
+
+  const summarizeRecord = useCallback(async () => {
+    if (!recordPathRef.current) {
+      return;
+    }
+
+    setIsProcessingTranscript(true);
+    try {
+      await window.lectureCaption.transcript.summarize(recordPathRef.current);
+    } catch (reason) {
+      fail(reason);
+    } finally {
+      setIsProcessingTranscript(false);
+    }
+  }, [fail]);
+
   return (
     <main className="app-shell">
       <section className="toolbar">
@@ -303,9 +360,14 @@ export function App() {
           <h1>LectureCaption</h1>
           <p>实时麦克风字幕 · Fun-ASR 流式识别 · Markdown 记录</p>
         </div>
-        <button className="secondary-button" type="button" onClick={() => setIsSettingsOpen(true)}>
-          设置
-        </button>
+        <div className="toolbar-actions">
+          <button className="secondary-button" type="button" onClick={() => setIsHistoryOpen(true)}>
+            历史
+          </button>
+          <button className="secondary-button" type="button" onClick={() => setIsSettingsOpen(true)}>
+            设置
+          </button>
+        </div>
       </section>
 
       <section className="controls">
@@ -326,7 +388,35 @@ export function App() {
           <span>{modelDisplayName(settings.selectedModel)}</span>
         </div>
         {error ? <p className="error-text">{error}</p> : null}
-        {recordPath ? <p className="record-path">记录：{recordPath}</p> : null}
+        {recordPath ? (
+          <div className="record-row">
+            <p className="record-path">记录：{recordPath}</p>
+            <div className="record-actions">
+              <button className="secondary-button compact-button" type="button" onClick={() => void openRecord()}>
+                打开记录
+              </button>
+              <button className="secondary-button compact-button" type="button" onClick={() => void showRecordInFolder()}>
+                打开所在文件夹
+              </button>
+              <button
+                className="secondary-button compact-button"
+                type="button"
+                onClick={() => void refineRecord()}
+                disabled={isProcessingTranscript}
+              >
+                整理记录
+              </button>
+              <button
+                className="secondary-button compact-button"
+                type="button"
+                onClick={() => void summarizeRecord()}
+                disabled={isProcessingTranscript}
+              >
+                生成摘要
+              </button>
+            </div>
+          </div>
+        ) : null}
         <div className="runtime-grid">
           <Metric label="WebSocket" value={connectionStateLabel(runtimeStats.connectionState)} />
           <Metric label="已发送音频" value={formatAudioSeconds(runtimeStats.sentBytes, settings.configuration.targetSampleRate)} />
@@ -380,6 +470,7 @@ export function App() {
           onSaved={handleSaveSettings}
         />
       ) : null}
+      {isHistoryOpen ? <HistoryView onClose={() => setIsHistoryOpen(false)} /> : null}
     </main>
   );
 }

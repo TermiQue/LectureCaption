@@ -10,8 +10,8 @@ const MIN_OPACITY = 0.35;
 const MAX_OPACITY = 0.96;
 
 export function sanitizeCaptionWindowSettings(input: Partial<CaptionWindowSettings> | undefined): CaptionWindowSettings {
-  const width = clampNumber(input?.width, MIN_WIDTH, MAX_WIDTH, DEFAULT_CAPTION_WINDOW_SETTINGS.width);
-  const height = clampNumber(input?.height, MIN_HEIGHT, MAX_HEIGHT, DEFAULT_CAPTION_WINDOW_SETTINGS.height);
+  const width = fallbackIfOutOfRange(input?.width, MIN_WIDTH, MAX_WIDTH, DEFAULT_CAPTION_WINDOW_SETTINGS.width);
+  const height = fallbackIfOutOfRange(input?.height, MIN_HEIGHT, MAX_HEIGHT, DEFAULT_CAPTION_WINDOW_SETTINGS.height);
 
   return {
     x: numberOrNull(input?.x),
@@ -33,4 +33,12 @@ function clampNumber(value: unknown, min: number, max: number, fallback: number)
   }
 
   return Math.min(max, Math.max(min, value));
+}
+
+function fallbackIfOutOfRange(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) {
+    return fallback;
+  }
+
+  return value;
 }

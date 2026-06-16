@@ -76,6 +76,14 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
     }
   };
 
+  const openLogs = async (): Promise<void> => {
+    try {
+      await window.lectureCaption.logs.openFolder();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+
   return (
     <div className="modal-backdrop" role="presentation">
       <div className="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
@@ -107,11 +115,11 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
           <select value={audioInputDeviceId} onChange={(event) => setAudioInputDeviceId(event.target.value)}>
             <option value="">系统默认麦克风</option>
             {audioInputDeviceId && !audioInputDevices.some((device) => device.deviceId === audioInputDeviceId) ? (
-              <option value={audioInputDeviceId}>已保存麦克风</option>
+              <option value={audioInputDeviceId}>已保存来源（暂不可见）</option>
             ) : null}
             {audioInputDevices.map((device, index) => (
               <option key={device.deviceId} value={device.deviceId}>
-                {device.label || `麦克风 ${index + 1}`}
+                {audioInputDeviceLabel(device, index)}
               </option>
             ))}
           </select>
@@ -207,6 +215,9 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
           <button className="secondary-button" type="button" onClick={() => setHotwords("")}>
             清空热词
           </button>
+          <button className="secondary-button" type="button" onClick={() => void openLogs()}>
+            打开日志目录
+          </button>
         </div>
 
         {error ? <p className="error-text">{error}</p> : null}
@@ -222,4 +233,17 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
       </div>
     </div>
   );
+}
+
+function audioInputDeviceLabel(device: MediaDeviceInfo, index: number): string {
+  const label = device.label || `麦克风 ${index + 1}`;
+  const tags: string[] = [];
+  if (device.deviceId === "default" || /^default\b/i.test(label)) {
+    tags.push("默认");
+  }
+  if (/blackhole/i.test(label)) {
+    tags.push("系统声音");
+  }
+
+  return tags.length > 0 ? `${label}（${tags.join(" / ")}）` : label;
 }

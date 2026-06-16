@@ -1,5 +1,9 @@
-import { floatToInt16, resampleLinear } from "../src/shared/audio";
+import { refineTranscriptMarkdown, summarizeTranscriptMarkdown } from "../src/main/text-refine";
+import { createSilentPcmFrame, floatToInt16, resampleLinear } from "../src/shared/audio";
+import { sanitizeCaptionWindowSettings } from "../src/shared/caption-window-settings";
+import { normalizeAsrError } from "../src/shared/errors";
 import { buildFinishTask, buildRunTask, classifySentence } from "../src/shared/fun-asr-protocol";
+import { parseHotwords } from "../src/shared/hotwords";
 import { formatTimestamp } from "../src/shared/types";
 
 function expect(condition: boolean, message: string): void {
@@ -28,7 +32,8 @@ function checkBuildRunTask(): void {
     model: "fun-asr-realtime-2026-02-28",
     sampleRate: 16_000,
     maxSentenceSilence: 700,
-    languageHint: "zh"
+    languageHint: "zh",
+    hotwords: ["TCP", "Linux 0.11"]
   });
   const header = task.header as Record<string, unknown>;
   const payload = task.payload as Record<string, unknown>;
@@ -42,6 +47,7 @@ function checkBuildRunTask(): void {
   expect(parameters.sample_rate === 16_000, "Run task sample rate should be encoded");
   expect(parameters.max_sentence_silence === 700, "Run task sentence silence should be encoded");
   expect(Array.isArray(parameters.language_hints), "Run task language hints should be encoded");
+  expect(Array.isArray(parameters.hotwords), "Run task hotwords should be encoded");
 }
 
 function checkBuildFinishTask(): void {
@@ -88,11 +94,65 @@ function checkFormatting(): void {
   expect(formatTimestamp(3661) === "01:01:01", "Long timestamp should format as hh:mm:ss");
 }
 
+function checkSilentFrame(): void {
+  const frame = createSilentPcmFrame(16_000, 100);
+  expect(frame.byteLength === 3_200, "100ms 16kHz int16 silent frame should be 3200 bytes");
+  expect(new Int16Array(frame).every((sample) => sample === 0), "Silent frame should contain zeros");
+}
+
+function checkHotwords(): void {
+  const hotwords = parseHotwords(` TCP
+
+UDP
+TCP
+Linux   0.11 `);
+  expect(hotwords.length === 3, "Hotwords should trim, drop empty lines, and deduplicate");
+  expect(hotwords[2] === "Linux 0.11", "Hotwords should normalize internal spaces");
+}
+
+function checkCaptionWindowSettings(): void {
+  const settings = sanitizeCaptionWindowSettings({
+    width: -1,
+    height: Number.NaN,
+    fontSize: 999,
+    opacity: 0.1
+  });
+  expect(settings.width === 820, "Invalid caption width should fall back");
+  expect(settings.height === 118, "Invalid caption height should fall back");
+  expect(settings.fontSize === 56, "Caption font size should clamp");
+  expect(settings.opacity === 0.35, "Caption opacity should clamp");
+}
+
+function checkErrorMapping(): void {
+  expect(normalizeAsrError("http-401").code === "ASR_AUTH_FAILED", "HTTP 401 should map to auth failure");
+  expect(normalizeAsrError("connection-closed").code === "ASR_NETWORK_CLOSED", "Connection close should map to network closed");
+  expect(normalizeAsrError("task-failed").code === "ASR_TASK_FAILED", "Task failure should map to task failed");
+}
+
+function checkTextRefine(): void {
+  const markdown = `# LectureCaption 讲座记录
+
+## 实时转写原文
+
+[00:01] 今天介绍 TCP
+[00:05] 需要注意 UDP 的区别
+`;
+  const refined = refineTranscriptMarkdown(markdown, ["TCP", "UDP"]);
+  expect(refined.includes("术语参考：TCP、UDP"), "Refined text should include hotword reference");
+  const summary = summarizeTranscriptMarkdown(`${markdown}\n## 整理后文本\n\n${refined}`, ["TCP"]);
+  expect(summary.includes("## 一、主题概述"), "Summary should contain structured sections");
+}
+
 checkResampling();
 checkFloatToInt16();
 checkBuildRunTask();
 checkBuildFinishTask();
 checkClassifySentence();
 checkFormatting();
+checkSilentFrame();
+checkHotwords();
+checkCaptionWindowSettings();
+checkErrorMapping();
+checkTextRefine();
 
 console.log("LectureCaption TypeScript checks passed");

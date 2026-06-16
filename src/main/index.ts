@@ -1,8 +1,34 @@
-import { app, BrowserWindow, ipcMain, screen, type BrowserWindow as BrowserWindowType } from "electron";
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  screen,
+  shell,
+  type BrowserWindow as BrowserWindowType,
+  type Rectangle
+} from "electron";
 import { join } from "node:path";
 import { createAsrSession, type RealtimeAsrSession } from "./fun-asr";
-import { loadAPIKey, loadSettings, saveSettings } from "./settings-store";
-import { appendTranscript, finishTranscript, startTranscript } from "./transcript";
+import { loadAPIKey, loadSettings, saveSettings, updateCaptionWindowSettings } from "./settings-store";
+import {
+  appendRefinedTranscript,
+  appendSummaryTranscript,
+  appendTranscript,
+  finishTranscript,
+  readTranscript,
+  startTranscript
+} from "./transcript";
+import { logEvent, openLogsDirectory } from "./logger";
+import { refineTranscriptMarkdown, summarizeTranscriptMarkdown } from "./text-refine";
+import { parseHotwords } from "../shared/hotwords";
+import {
+  deleteHistorySession,
+  indexTranscript,
+  listHistory,
+  renameHistorySession,
+  tagHistorySession,
+  updateHistorySummary
+} from "./history-store";
 import {
   DEFAULT_RUNTIME_STATS,
   type AsrRuntimeStats,
@@ -21,6 +47,7 @@ let pendingActivateTimer: NodeJS.Timeout | null = null;
 let runtimeStats: AsrRuntimeStats = { ...DEFAULT_RUNTIME_STATS };
 let currentAsrSampleRate = 16_000;
 let lastStatsSentAt = 0;
+let pendingCaptionSettingsTimer: NodeJS.Timeout | null = null;
 
 function createMainWindow(): BrowserWindowType {
   mainWindow = new BrowserWindow({
@@ -99,22 +126,20 @@ function scheduleMainWindowActivation(): void {
   }, 80);
 }
 
-function createCaptionWindow(): BrowserWindowType {
+async function createCaptionWindow(): Promise<BrowserWindowType> {
   if (captionWindow && !captionWindow.isDestroyed()) {
     return captionWindow;
   }
 
-  const display = screen.getPrimaryDisplay().workArea;
-  const width = 820;
-  const height = 118;
+  const settings = await loadSettings();
+  const bounds = resolveCaptionWindowBounds(settings.captionWindow);
   captionWindow = new BrowserWindow({
-    width,
-    height,
-    x: Math.round(display.x + (display.width - width) / 2),
-    y: Math.round(display.y + 64),
+    ...bounds,
     frame: false,
     transparent: true,
-    resizable: false,
+    resizable: true,
+    minWidth: 360,
+    minHeight: 72,
     movable: true,
     focusable: false,
     show: false,
@@ -133,6 +158,13 @@ function createCaptionWindow(): BrowserWindowType {
   captionWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   captionWindow.on("move", () => {
     suppressMainActivation();
+    scheduleCaptionWindowSettingsSave();
+  });
+  captionWindow.on("resize", () => {
+    scheduleCaptionWindowSettingsSave();
+  });
+  captionWindow.on("close", () => {
+    persistCaptionWindowSettings();
   });
   captionWindow.on("closed", () => {
     captionWindow = null;
@@ -148,8 +180,8 @@ function createCaptionWindow(): BrowserWindowType {
   return captionWindow;
 }
 
-function updateCaptionWindow(payload: CaptionWindowPayload): void {
-  const window = createCaptionWindow();
+async function updateCaptionWindow(payload: CaptionWindowPayload): Promise<void> {
+  const window = await createCaptionWindow();
   if (!window.isVisible()) {
     window.showInactive();
   }
@@ -161,6 +193,11 @@ function registerIpc(): void {
   ipcMain.handle("settings:load", () => loadSettings());
   ipcMain.handle("settings:save", (_event, input: SaveSettingsInput) => saveSettings(input));
   ipcMain.handle("asr:start", async (_event, config: AsrSessionConfig) => {
+    void logEvent("asr.start", {
+      model: config.model,
+      usesMockASR: config.usesMockASR,
+      hotwordCount: config.hotwords.length
+    });
     asrSession?.abort();
     currentAsrSampleRate = config.sampleRate;
     setRuntimeStats(
@@ -189,16 +226,65 @@ function registerIpc(): void {
     const session = asrSession;
     asrSession = null;
     setRuntimeStats({ connectionState: "closing" }, true);
+    void logEvent("asr.finish");
     await session?.finish();
   });
   ipcMain.handle("asr:abort", () => {
     asrSession?.abort();
     asrSession = null;
     setRuntimeStats({ connectionState: "closed" }, true);
+    void logEvent("asr.abort");
   });
-  ipcMain.handle("transcript:start", (_event, metadata: TranscriptMetadata) => startTranscript(metadata));
+  ipcMain.handle("transcript:start", async (_event, metadata: TranscriptMetadata) => {
+    const filePath = await startTranscript(metadata);
+    void logEvent("transcript.created", {
+      fileName: filePath.split("/").at(-1),
+      audioSourceKind: metadata.audioSourceKind
+    });
+    void indexTranscript(filePath, metadata);
+    return filePath;
+  });
   ipcMain.handle("transcript:append", (_event, filePath: string, segment) => appendTranscript(filePath, segment));
   ipcMain.handle("transcript:finish", () => finishTranscript());
+  ipcMain.handle("transcript:open", async (_event, filePath: string) => {
+    const result = await shell.openPath(filePath);
+    if (result) {
+      throw new Error(result);
+    }
+  });
+  ipcMain.handle("transcript:show-in-folder", (_event, filePath: string) => {
+    shell.showItemInFolder(filePath);
+  });
+  ipcMain.handle("transcript:refine", async (_event, filePath: string) => {
+    const [markdown, settings] = await Promise.all([readTranscript(filePath), loadSettings()]);
+    const refinedText = refineTranscriptMarkdown(markdown, parseHotwords(settings.hotwords));
+    await appendRefinedTranscript(filePath, refinedText);
+    void logEvent("transcript.refined", { fileName: filePath.split("/").at(-1) });
+    return { filePath, refinedText };
+  });
+  ipcMain.handle("transcript:summarize", async (_event, filePath: string) => {
+    const [markdown, settings] = await Promise.all([readTranscript(filePath), loadSettings()]);
+    const summaryText = summarizeTranscriptMarkdown(markdown, parseHotwords(settings.hotwords));
+    await appendSummaryTranscript(filePath, summaryText);
+    await updateHistorySummary(filePath, summaryText);
+    void logEvent("transcript.summarized", { fileName: filePath.split("/").at(-1) });
+    return { filePath, summaryText };
+  });
+  ipcMain.handle("history:list", () => listHistory());
+  ipcMain.handle("history:search", (_event, query: string) => listHistory(query));
+  ipcMain.handle("history:rename", (_event, id: string, title: string) => renameHistorySession(id, title));
+  ipcMain.handle("history:tag", (_event, id: string, tags: string[]) => tagHistorySession(id, tags));
+  ipcMain.handle("history:delete", (_event, id: string, deleteFile: boolean) => deleteHistorySession(id, deleteFile));
+  ipcMain.handle("history:open", async (_event, filePath: string) => {
+    const result = await shell.openPath(filePath);
+    if (result) {
+      throw new Error(result);
+    }
+  });
+  ipcMain.handle("history:show-in-folder", (_event, filePath: string) => {
+    shell.showItemInFolder(filePath);
+  });
+  ipcMain.handle("logs:open-folder", () => openLogsDirectory());
   ipcMain.handle("caption-window:show", (_event, payload: CaptionWindowPayload) => updateCaptionWindow(payload));
   ipcMain.handle("caption-window:update", (_event, payload: CaptionWindowPayload) => updateCaptionWindow(payload));
   ipcMain.handle("caption-window:hide", () => {
@@ -220,6 +306,7 @@ function registerIpc(): void {
       x: Math.round(bounds.x + offset.x),
       y: Math.round(bounds.y + offset.y)
     });
+    scheduleCaptionWindowSettingsSave();
   });
 }
 
@@ -231,16 +318,20 @@ function emitAsrEvent(event: RealtimeEvent): void {
 
   if (event.kind === "started") {
     patch.connectionState = "connected";
+    void logEvent("asr.started");
   } else if (event.kind === "partial") {
     patch.partialCount = runtimeStats.partialCount + 1;
   } else if (event.kind === "final") {
     patch.finalCount = runtimeStats.finalCount + 1;
+    void logEvent("asr.final", { finalCount: patch.finalCount });
   } else if (event.kind === "finished") {
     patch.connectionState = "closed";
+    void logEvent("asr.finished");
   } else if (event.kind === "failed" || event.kind === "error") {
     patch.connectionState = event.kind === "failed" ? "failed" : runtimeStats.connectionState;
     patch.errorCount = runtimeStats.errorCount + 1;
     patch.lastError = event.message;
+    void logEvent("asr.error", { code: event.kind === "failed" ? event.code : event.code ?? "error" });
   }
 
   mainWindow?.webContents.send("asr:event", event);
@@ -276,6 +367,7 @@ function setRuntimeStats(patch: Partial<AsrRuntimeStats>, shouldEmit: boolean): 
 app.whenReady().then(() => {
   registerIpc();
   createMainWindow();
+  void logEvent("app.ready");
 
   app.on("activate", () => {
     if (shouldSuppressMainActivation()) {
@@ -294,6 +386,75 @@ app.on("window-all-closed", () => {
     app.quit();
   }
 });
+
+function resolveCaptionWindowBounds(settings: {
+  x: number | null;
+  y: number | null;
+  width: number;
+  height: number;
+}): Rectangle {
+  const display = screen.getPrimaryDisplay().workArea;
+  const defaultBounds = {
+    width: settings.width,
+    height: settings.height,
+    x: Math.round(display.x + (display.width - settings.width) / 2),
+    y: Math.round(display.y + display.height - settings.height - 64)
+  };
+
+  if (settings.x === null || settings.y === null) {
+    return defaultBounds;
+  }
+
+  const savedBounds = {
+    x: settings.x,
+    y: settings.y,
+    width: settings.width,
+    height: settings.height
+  };
+
+  return isVisibleOnAnyDisplay(savedBounds) ? savedBounds : defaultBounds;
+}
+
+function isVisibleOnAnyDisplay(bounds: Rectangle): boolean {
+  return screen.getAllDisplays().some((display) => {
+    const area = display.workArea;
+    return (
+      bounds.x + bounds.width > area.x &&
+      bounds.x < area.x + area.width &&
+      bounds.y + bounds.height > area.y &&
+      bounds.y < area.y + area.height
+    );
+  });
+}
+
+function scheduleCaptionWindowSettingsSave(): void {
+  if (pendingCaptionSettingsTimer) {
+    clearTimeout(pendingCaptionSettingsTimer);
+  }
+
+  pendingCaptionSettingsTimer = setTimeout(() => {
+    pendingCaptionSettingsTimer = null;
+    persistCaptionWindowSettings();
+  }, 300);
+}
+
+function persistCaptionWindowSettings(): void {
+  if (!captionWindow || captionWindow.isDestroyed()) {
+    return;
+  }
+
+  const bounds = captionWindow.getBounds();
+  void updateCaptionWindowSettings({
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height
+  }).catch((error: unknown) => {
+    void logEvent("caption_window.settings_failed", {
+      error: error instanceof Error ? error.message : String(error)
+    });
+  });
+}
 
 function toBuffer(frame: unknown): Buffer | null {
   if (Buffer.isBuffer(frame)) {

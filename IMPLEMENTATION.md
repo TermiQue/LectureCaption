@@ -423,3 +423,56 @@ npm run preview
 - Markdown 只保存 final 文本和会话元数据。
 - 临时音频文件已不再使用；当前传输的是内存中的 PCM 帧。
 - Mock 模式不联网。
+
+## 17. 本轮计划实现增量
+
+本轮已按 `FIX_PLAN.md` 与 `DEVELOPMENT_PLAN.md` 合并计划推进到 v0.8 前的主要源码能力。
+
+### 17.1 流式稳定性
+
+- 会话状态增加 `connecting`，开始识别后先显示「连接中」，收到 ASR `started` 后进入「识别中」。
+- `FunAsrSession.finish()` 增加 2.5 秒超时兜底；服务端不返回 `task-finished` 时会主动关闭 WebSocket，避免连接泄漏。
+- 暂停时麦克风链路继续运行，但发送静音 PCM 帧，电平清零，用于短暂停保活。
+- `stopping` 期间迟到的 `failed` / `error` 不再污染最终状态。
+- 新增 `AppErrorCode` / `AppError`，将鉴权、网络、麦克风、task-failed 等底层错误映射为中文用户提示。
+- Main Process 维护 `AsrRuntimeStats`，主界面显示 WebSocket 状态、已发送音频、帧数、partial/final 计数和最近事件。
+
+### 17.2 真实讲座可用能力
+
+- 主界面记录路径旁新增「打开记录」「打开所在文件夹」。
+- 设置页新增字幕字号和透明度；字幕窗口的 x/y/width/height 会在移动、拖动、调整大小后写入 `settings.json`。
+- 字幕窗口启动时读取保存位置；多屏变化导致位置不可见时回退到主屏底部居中。
+- 设置页新增热词表，每行一个词；启动 ASR 时将去空行、去重后的 hotwords 写入 start config，Markdown 只记录热词数量。
+- 转写列表只渲染最近 300 段，保留自动滚动到底部；完整内容仍以 Markdown 为准。
+- 新增基础日志系统，日志写入 `app.getPath("userData")/logs`，只记录技术事件，不记录 API Key、音频和完整正文。
+- 设置页新增「打开日志目录」。
+
+### 17.3 系统声音采集引导
+
+- 音频来源保留 `audioinput` 设备选择，并增加来源类型：麦克风 / 系统声音。
+- 设置页标记默认设备、BlackHole 设备和已保存但暂不可见设备。
+- 设置页加入 BlackHole 路由说明；Markdown 记录来源类型。
+
+### 17.4 转写整理与摘要
+
+- Markdown 结构改为「实时转写原文」为主记录段。
+- 新增 `transcript.refine(filePath)`，Main Process 读取 Markdown 后生成「整理后文本」并写回同一文件。
+- 新增 `transcript.summarize(filePath)`，基于整理后文本或原文生成「讲座总结」段。
+- 当前整理与摘要为本地规则实现，不向外部文本模型发送正文；后续可替换为真实文本模型调用层。
+
+### 17.5 历史记录与检索
+
+- 引入 Node 内置 `node:sqlite`，在 `app.getPath("userData")/history.sqlite` 中维护 Markdown 索引。
+- 每次创建转写文件时写入历史索引；打开历史页时扫描 `~/Documents/LectureCaption/Transcripts` 补齐缺失索引。
+- 主界面新增「历史」入口，支持列表、搜索、打开、定位、重命名、编辑标签和删除。
+- 删除操作有确认，并同步删除索引和 Markdown 文件。
+
+### 17.6 新增检查覆盖
+
+`npm run check` 现在覆盖：
+
+- 静音 PCM 帧大小。
+- 热词解析去空行、去重和空格归一。
+- 字幕窗口设置损坏回退与范围修正。
+- ASR 错误码映射。
+- Markdown 本地整理与摘要结构。
