@@ -6,6 +6,7 @@ import { DEFAULT_SETTINGS, type AppSettings, type SaveSettingsInput } from "../s
 interface SettingsFile {
   selectedModel?: string;
   usesMockASR?: boolean;
+  audioInputDeviceId?: string;
   configuration?: Partial<AppSettings["configuration"]>;
   encryptedApiKey?: string;
 }
@@ -18,6 +19,7 @@ export async function loadSettings(): Promise<AppSettings> {
   return {
     selectedModel: file.selectedModel === DEFAULT_SETTINGS.selectedModel ? file.selectedModel : DEFAULT_SETTINGS.selectedModel,
     usesMockASR: file.usesMockASR ?? DEFAULT_SETTINGS.usesMockASR,
+    audioInputDeviceId: file.audioInputDeviceId ?? DEFAULT_SETTINGS.audioInputDeviceId,
     configuration: {
       ...DEFAULT_SETTINGS.configuration,
       ...file.configuration
@@ -31,6 +33,7 @@ export async function saveSettings(input: SaveSettingsInput): Promise<AppSetting
   const next: SettingsFile = {
     selectedModel: input.selectedModel,
     usesMockASR: input.usesMockASR,
+    audioInputDeviceId: input.audioInputDeviceId,
     configuration: input.configuration,
     encryptedApiKey: existing.encryptedApiKey
   };

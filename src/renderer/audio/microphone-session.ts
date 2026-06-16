@@ -3,11 +3,13 @@ import type { CaptionConfiguration } from "../../shared/types";
 
 export interface MicrophoneSessionHandlers {
   onFrame: (pcmBytes: ArrayBuffer) => void;
+  onLevel: (level: number) => void;
   onError: (error: Error) => void;
 }
 
 export class MicrophoneSession {
   private readonly configuration: CaptionConfiguration;
+  private readonly audioInputDeviceId: string;
   private readonly handlers: MicrophoneSessionHandlers;
   private stream: MediaStream | null = null;
   private audioContext: AudioContext | null = null;
@@ -17,21 +19,16 @@ export class MicrophoneSession {
   private pendingSamples: number[] = [];
   private paused = false;
 
-  constructor(configuration: CaptionConfiguration, handlers: MicrophoneSessionHandlers) {
+  constructor(configuration: CaptionConfiguration, audioInputDeviceId: string, handlers: MicrophoneSessionHandlers) {
     this.configuration = configuration;
+    this.audioInputDeviceId = audioInputDeviceId;
     this.handlers = handlers;
   }
 
   async start(): Promise<void> {
     this.pendingSamples = [];
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false
-        }
-      });
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: this.buildAudioConstraints() });
 
       this.audioContext = new AudioContext();
       const workletURL = new URL("./audio-worklet.js", window.location.href);
@@ -96,10 +93,44 @@ export class MicrophoneSession {
     while (this.pendingSamples.length >= frameSampleCount) {
       const frame = new Float32Array(this.pendingSamples.slice(0, frameSampleCount));
       this.pendingSamples.splice(0, frameSampleCount);
+      this.handlers.onLevel(normalizeLevel(frame));
       const pcm = floatToInt16(frame);
       const frameBuffer = new ArrayBuffer(pcm.byteLength);
       new Uint8Array(frameBuffer).set(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
       this.handlers.onFrame(frameBuffer);
     }
   }
+
+  private buildAudioConstraints(): MediaTrackConstraints {
+    const constraints: MediaTrackConstraints = {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false
+    };
+
+    if (this.audioInputDeviceId) {
+      constraints.deviceId = { exact: this.audioInputDeviceId };
+    }
+
+    return constraints;
+  }
+}
+
+function normalizeLevel(samples: Float32Array): number {
+  if (samples.length === 0) {
+    return 0;
+  }
+
+  let sumOfSquares = 0;
+  for (const sample of samples) {
+    sumOfSquares += sample * sample;
+  }
+
+  const rms = Math.sqrt(sumOfSquares / samples.length);
+  const db = 20 * Math.log10(Math.max(rms, 0.000_01));
+  return clamp((db + 60) / 60, 0, 1);
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
 }

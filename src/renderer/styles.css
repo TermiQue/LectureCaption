@@ -138,6 +138,53 @@ button:disabled {
   font-size: 13px;
 }
 
+.audio-monitor {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) minmax(180px, 2fr) 48px;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.audio-source {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.audio-source span,
+.level-value {
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.audio-source strong {
+  overflow: hidden;
+  color: #111827;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.level-meter {
+  height: 10px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #e5e7eb;
+}
+
+.level-meter-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #22c55e 0%, #84cc16 55%, #f59e0b 82%, #ef4444 100%);
+  transition: width 80ms linear;
+}
+
+.level-value {
+  text-align: right;
+}
+
 .transcript-panel {
   min-height: 300px;
   max-height: calc(100vh - 260px);
@@ -217,6 +264,13 @@ button:disabled {
 .modal-actions {
   justify-content: flex-end;
   margin-top: 18px;
+}
+
+.inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
 }
 
 .field,

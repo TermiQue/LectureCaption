@@ -19,6 +19,8 @@ export function App() {
   const [recordPath, setRecordPath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [inputLevel, setInputLevel] = useState(0);
+  const [audioInputDevices, setAudioInputDevices] = useState<MediaDeviceInfo[]>([]);
   const sessionRef = useRef<MicrophoneSession | null>(null);
   const stateRef = useRef<CaptionSessionState>("idle");
   const segmentsRef = useRef<CaptionSegment[]>([]);
@@ -29,6 +31,23 @@ export function App() {
       setError(toErrorMessage(reason));
     });
   }, []);
+
+  const loadAudioInputDevices = useCallback(async (): Promise<void> => {
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      setAudioInputDevices(devices.filter((device) => device.kind === "audioinput"));
+    } catch {
+      setAudioInputDevices([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAudioInputDevices();
+    navigator.mediaDevices.addEventListener("devicechange", loadAudioInputDevices);
+    return () => {
+      navigator.mediaDevices.removeEventListener("devicechange", loadAudioInputDevices);
+    };
+  }, [loadAudioInputDevices]);
 
   useEffect(() => {
     stateRef.current = state;
@@ -45,6 +64,10 @@ export function App() {
   const captionStreamText = useMemo(
     () => buildCaptionStreamText(segments, currentPartial),
     [currentPartial, segments]
+  );
+  const audioInputLabel = useMemo(
+    () => getAudioInputLabel(settings.audioInputDeviceId, audioInputDevices),
+    [audioInputDevices, settings.audioInputDeviceId]
   );
 
   const updateCaptionWindow = useCallback(
@@ -67,6 +90,7 @@ export function App() {
     setError(message);
     setState("failed");
     stateRef.current = "failed";
+    setInputLevel(0);
     setCurrentPartial(null);
     void sessionRef.current?.stop();
     sessionRef.current = null;
@@ -141,6 +165,7 @@ export function App() {
     setSegments([]);
     segmentsRef.current = [];
     setCurrentPartial(null);
+    setInputLevel(0);
     setError(null);
     setState("running");
     stateRef.current = "running";
@@ -149,7 +174,7 @@ export function App() {
       const path = await window.lectureCaption.transcript.start({
         startedAt: new Date().toISOString(),
         model: settings.selectedModel,
-        audioSource: "麦克风",
+        audioSource: audioInputLabel,
         configuration: settings.configuration
       });
       setRecordPath(path);
@@ -163,28 +188,31 @@ export function App() {
         sampleRate: settings.configuration.targetSampleRate
       });
 
-      const microphoneSession = new MicrophoneSession(settings.configuration, {
+      const microphoneSession = new MicrophoneSession(settings.configuration, settings.audioInputDeviceId, {
         onFrame: (frame) => {
           if (stateRef.current === "running") {
             window.lectureCaption.asr.pushAudio(frame);
           }
         },
+        onLevel: setInputLevel,
         onError: fail
       });
 
       sessionRef.current = microphoneSession;
       await microphoneSession.start();
+      void loadAudioInputDevices();
       await window.lectureCaption.captionWindow.show({ text: "", state: "running" });
     } catch (reason) {
       fail(reason);
     }
-  }, [fail, settings]);
+  }, [audioInputLabel, fail, loadAudioInputDevices, settings]);
 
   const pauseOrResume = useCallback(() => {
     if (stateRef.current === "running") {
       sessionRef.current?.setPaused(true);
       setState("paused");
       stateRef.current = "paused";
+      setInputLevel(0);
       updateCaptionWindow(captionStreamText, "paused");
       return;
     }
@@ -212,6 +240,7 @@ export function App() {
     await window.lectureCaption.captionWindow.hide();
 
     setCurrentPartial(null);
+    setInputLevel(0);
     setState("idle");
     stateRef.current = "idle";
   }, []);
@@ -251,6 +280,16 @@ export function App() {
         </div>
         {error ? <p className="error-text">{error}</p> : null}
         {recordPath ? <p className="record-path">记录：{recordPath}</p> : null}
+        <div className="audio-monitor">
+          <div className="audio-source">
+            <span>输入来源</span>
+            <strong>{audioInputLabel}</strong>
+          </div>
+          <div className="level-meter" aria-label={`麦克风电平 ${Math.round(inputLevel * 100)}%`}>
+            <div className="level-meter-fill" style={{ width: `${Math.round(inputLevel * 100)}%` }} />
+          </div>
+          <span className="level-value">{Math.round(inputLevel * 100)}%</span>
+        </div>
       </section>
 
       <section className="transcript-panel">
@@ -313,6 +352,15 @@ function shouldInsertStreamSpace(left: string, right: string): boolean {
   }
 
   return /[A-Za-z0-9.!?]$/.test(left) && /^[A-Za-z0-9]/.test(right);
+}
+
+function getAudioInputLabel(audioInputDeviceId: string, audioInputDevices: MediaDeviceInfo[]): string {
+  if (!audioInputDeviceId) {
+    return "系统默认麦克风";
+  }
+
+  const matchedDevice = audioInputDevices.find((device) => device.deviceId === audioInputDeviceId);
+  return matchedDevice?.label || "指定麦克风";
 }
 
 function stateLabel(state: CaptionSessionState): string {

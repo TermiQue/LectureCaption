@@ -26,6 +26,7 @@ export interface CaptionSegment {
 export interface AppSettings {
   selectedModel: ASRModel;
   usesMockASR: boolean;
+  audioInputDeviceId: string;
   configuration: CaptionConfiguration;
   hasApiKey: boolean;
 }
@@ -33,6 +34,7 @@ export interface AppSettings {
 export interface SaveSettingsInput {
   selectedModel: ASRModel;
   usesMockASR: boolean;
+  audioInputDeviceId: string;
   configuration: CaptionConfiguration;
   apiKey?: string;
   clearApiKey?: boolean;
@@ -67,6 +69,7 @@ export const DEFAULT_CONFIGURATION: CaptionConfiguration = {
 export const DEFAULT_SETTINGS: AppSettings = {
   selectedModel: "fun-asr-realtime-2026-02-28",
   usesMockASR: true,
+  audioInputDeviceId: "",
   configuration: DEFAULT_CONFIGURATION,
   hasApiKey: false
 };

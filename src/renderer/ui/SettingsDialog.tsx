@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { AppSettings, ASRModel } from "../../shared/types";
 import { modelDisplayName } from "../../shared/types";
 
@@ -13,17 +13,43 @@ const MODELS: ASRModel[] = ["fun-asr-realtime-2026-02-28"];
 export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogProps) {
   const [selectedModel, setSelectedModel] = useState(settings.selectedModel);
   const [usesMockASR, setUsesMockASR] = useState(settings.usesMockASR);
+  const [audioInputDeviceId, setAudioInputDeviceId] = useState(settings.audioInputDeviceId);
+  const [audioInputDevices, setAudioInputDevices] = useState<MediaDeviceInfo[]>([]);
   const [apiKey, setApiKey] = useState("");
   const [clearApiKey, setClearApiKey] = useState(false);
   const [maxSentenceSilence, setMaxSentenceSilence] = useState(settings.configuration.maxSentenceSilence);
   const [languageHint, setLanguageHint] = useState(settings.configuration.languageHint);
   const [error, setError] = useState<string | null>(null);
 
+  const loadAudioInputDevices = useCallback(async (): Promise<void> => {
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      setAudioInputDevices(devices.filter((device) => device.kind === "audioinput"));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAudioInputDevices();
+  }, [loadAudioInputDevices]);
+
+  const requestMicrophoneAccess = async (): Promise<void> => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((track) => track.stop());
+      await loadAudioInputDevices();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+
   const save = async (): Promise<void> => {
     try {
       const nextSettings = await window.lectureCaption.settings.save({
         selectedModel,
         usesMockASR,
+        audioInputDeviceId,
         clearApiKey,
         apiKey,
         configuration: {
@@ -64,6 +90,30 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
           <input type="checkbox" checked={usesMockASR} onChange={(event) => setUsesMockASR(event.target.checked)} />
           <span>使用 Mock ASR 调试</span>
         </label>
+
+        <label className="field">
+          <span>麦克风音频来源</span>
+          <select value={audioInputDeviceId} onChange={(event) => setAudioInputDeviceId(event.target.value)}>
+            <option value="">系统默认麦克风</option>
+            {audioInputDeviceId && !audioInputDevices.some((device) => device.deviceId === audioInputDeviceId) ? (
+              <option value={audioInputDeviceId}>已保存麦克风</option>
+            ) : null}
+            {audioInputDevices.map((device, index) => (
+              <option key={device.deviceId} value={device.deviceId}>
+                {device.label || `麦克风 ${index + 1}`}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <div className="inline-actions">
+          <button className="secondary-button" type="button" onClick={() => void loadAudioInputDevices()}>
+            刷新来源
+          </button>
+          <button className="secondary-button" type="button" onClick={() => void requestMicrophoneAccess()}>
+            授权并显示名称
+          </button>
+        </div>
 
         <label className="field">
           <span>阿里云 DashScope API Key</span>
