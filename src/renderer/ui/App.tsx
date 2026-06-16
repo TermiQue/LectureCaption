@@ -9,12 +9,14 @@ import {
   type AsrRuntimeStats,
   type CaptionSegment,
   type CaptionSessionState,
+  type FileTranscribeResult,
   type RealtimeEvent
 } from "../../shared/types";
 import { appErrorFromUnknown, normalizeAsrError, normalizeMicrophoneError } from "../../shared/errors";
 import { hotwordCount, parseHotwords } from "../../shared/hotwords";
 import { SettingsDialog } from "./SettingsDialog";
 import { HistoryView } from "./HistoryView";
+import { FileImportView } from "./FileImportView";
 
 const MAX_SEGMENTS_IN_MEMORY = 500;
 const MAX_SEGMENTS_FOR_CAPTION_STREAM = 80;
@@ -29,10 +31,15 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isFileImportOpen, setIsFileImportOpen] = useState(false);
   const [inputLevel, setInputLevel] = useState(0);
   const [audioInputDevices, setAudioInputDevices] = useState<MediaDeviceInfo[]>([]);
   const [runtimeStats, setRuntimeStats] = useState<AsrRuntimeStats>(DEFAULT_RUNTIME_STATS);
   const [isProcessingTranscript, setIsProcessingTranscript] = useState(false);
+  const [analysisLocalOnly, setAnalysisLocalOnly] = useState(true);
+  const [customPrompt, setCustomPrompt] = useState("");
+  const [qaQuestion, setQaQuestion] = useState("");
+  const [qaMessages, setQaMessages] = useState<Array<{ role: "user" | "assistant"; content: string }>>([]);
   const sessionRef = useRef<MicrophoneSession | null>(null);
   const stateRef = useRef<CaptionSessionState>("idle");
   const segmentsRef = useRef<CaptionSegment[]>([]);
@@ -44,6 +51,7 @@ export function App() {
   const pauseAutoFinishTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const asrClosedForPauseRef = useRef(false);
   const pendingAppendPromisesRef = useRef(new Set<Promise<void>>());
+  const liveAudioFramesRef = useRef<ArrayBuffer[]>([]);
 
   useEffect(() => {
     void window.lectureCaption.settings.load().then(setSettings).catch((reason: unknown) => {
@@ -236,6 +244,9 @@ export function App() {
       const microphoneSession = new MicrophoneSession(settings.configuration, settings.audioInputDeviceId, {
         onFrame: (frame) => {
           if (stateRef.current === "running" || stateRef.current === "paused") {
+            if (settings.preserveLiveAudio) {
+              liveAudioFramesRef.current.push(frame.slice(0));
+            }
             window.lectureCaption.asr.pushAudio(frame);
           }
         },
@@ -277,6 +288,8 @@ export function App() {
 
     setSegments([]);
     segmentsRef.current = [];
+    liveAudioFramesRef.current = [];
+    setQaMessages([]);
     setCurrentPartial(null);
     setInputLevel(0);
     setError(null);
@@ -297,6 +310,7 @@ export function App() {
       const path = await window.lectureCaption.transcript.start({
         startedAt: new Date().toISOString(),
         model: settings.selectedModel,
+        source: "live",
         audioSource: audioInputLabel,
         audioSourceKind: settings.audioSourceKind,
         configuration: settings.configuration,
@@ -374,11 +388,19 @@ export function App() {
       sessionRef.current = null;
       await withTimeout(window.lectureCaption.asr.finish(), 4_000);
       await waitForPendingAppends(pendingAppendPromisesRef);
+      if (settings.preserveLiveAudio && recordPathRef.current && liveAudioFramesRef.current.length > 0) {
+        await window.lectureCaption.audio.saveLiveRecording(
+          recordPathRef.current,
+          liveAudioFramesRef.current,
+          settings.configuration.targetSampleRate
+        );
+      }
       await window.lectureCaption.transcript.finish();
       await window.lectureCaption.captionWindow.hide();
 
       setCurrentPartial(null);
       setInputLevel(0);
+      liveAudioFramesRef.current = [];
       setState("idle");
       stateRef.current = "idle";
     } catch (reason) {
@@ -422,13 +444,13 @@ export function App() {
     setIsProcessingTranscript(true);
     try {
       await waitForPendingAppends(pendingAppendPromisesRef);
-      await window.lectureCaption.transcript.refine(recordPathRef.current);
+      await window.lectureCaption.transcript.refine(recordPathRef.current, !analysisLocalOnly);
     } catch (reason) {
       fail(reason);
     } finally {
       setIsProcessingTranscript(false);
     }
-  }, [fail]);
+  }, [analysisLocalOnly, fail]);
 
   const summarizeRecord = useCallback(async () => {
     if (!recordPathRef.current) {
@@ -438,13 +460,80 @@ export function App() {
     setIsProcessingTranscript(true);
     try {
       await waitForPendingAppends(pendingAppendPromisesRef);
-      await window.lectureCaption.transcript.summarize(recordPathRef.current);
+      await window.lectureCaption.transcript.summarize(recordPathRef.current, !analysisLocalOnly);
     } catch (reason) {
       fail(reason);
     } finally {
       setIsProcessingTranscript(false);
     }
-  }, [fail]);
+  }, [analysisLocalOnly, fail]);
+
+  const analyzeRecord = useCallback(
+    async (dimension: "logic" | "knowledge" | "difficulties" | "qa") => {
+      if (!recordPathRef.current) {
+        return;
+      }
+
+      setIsProcessingTranscript(true);
+      try {
+        await waitForPendingAppends(pendingAppendPromisesRef);
+        await window.lectureCaption.transcript.analyze(recordPathRef.current, dimension, !analysisLocalOnly);
+      } catch (reason) {
+        fail(reason);
+      } finally {
+        setIsProcessingTranscript(false);
+      }
+    },
+    [analysisLocalOnly, fail]
+  );
+
+  const customAnalyzeRecord = useCallback(async () => {
+    if (!recordPathRef.current || !customPrompt.trim()) {
+      return;
+    }
+
+    setIsProcessingTranscript(true);
+    try {
+      await waitForPendingAppends(pendingAppendPromisesRef);
+      await window.lectureCaption.transcript.customAnalyze(recordPathRef.current, customPrompt, !analysisLocalOnly);
+    } catch (reason) {
+      fail(reason);
+    } finally {
+      setIsProcessingTranscript(false);
+    }
+  }, [analysisLocalOnly, customPrompt, fail]);
+
+  const askRecord = useCallback(async () => {
+    if (!recordPathRef.current || !qaQuestion.trim()) {
+      return;
+    }
+
+    const question = qaQuestion.trim();
+    const nextMessages = [...qaMessages, { role: "user" as const, content: question }];
+    setQaMessages(nextMessages);
+    setQaQuestion("");
+    setIsProcessingTranscript(true);
+    try {
+      await waitForPendingAppends(pendingAppendPromisesRef);
+      const result = await window.lectureCaption.transcript.ask(recordPathRef.current, question, qaMessages, !analysisLocalOnly);
+      setQaMessages([...nextMessages, { role: "assistant", content: result.answer }]);
+    } catch (reason) {
+      fail(reason);
+    } finally {
+      setIsProcessingTranscript(false);
+    }
+  }, [analysisLocalOnly, fail, qaMessages, qaQuestion]);
+
+  const handleFileImported = useCallback((result: FileTranscribeResult) => {
+    setSegments(result.segments.slice(-MAX_SEGMENTS_IN_MEMORY));
+    segmentsRef.current = result.segments.slice(-MAX_SEGMENTS_IN_MEMORY);
+    setCurrentPartial(null);
+    setRecordPath(result.filePath);
+    recordPathRef.current = result.filePath;
+    setState("idle");
+    stateRef.current = "idle";
+    setQaMessages([]);
+  }, []);
 
   return (
     <main className="app-shell">
@@ -454,6 +543,9 @@ export function App() {
           <p>实时麦克风字幕 · Fun-ASR 流式识别 · Markdown 记录</p>
         </div>
         <div className="toolbar-actions">
+          <button className="secondary-button" type="button" onClick={() => setIsFileImportOpen(true)}>
+            导入文件
+          </button>
           <button className="secondary-button" type="button" onClick={() => setIsHistoryOpen(true)}>
             历史
           </button>
@@ -507,6 +599,89 @@ export function App() {
               >
                 生成摘要
               </button>
+            </div>
+            <div className="analysis-panel">
+              <label className="toggle-field compact-toggle">
+                <input
+                  type="checkbox"
+                  checked={analysisLocalOnly}
+                  onChange={(event) => setAnalysisLocalOnly(event.target.checked)}
+                />
+                <span>AI 分析仅本地运行</span>
+              </label>
+              <p className="field-help">
+                关闭后才会在按钮触发时把转写正文发送到 DashScope；还需要在设置中允许云端文本处理。
+              </p>
+              <div className="record-actions">
+                <button
+                  className="secondary-button compact-button"
+                  type="button"
+                  onClick={() => void analyzeRecord("logic")}
+                  disabled={isProcessingTranscript}
+                >
+                  逻辑梳理
+                </button>
+                <button
+                  className="secondary-button compact-button"
+                  type="button"
+                  onClick={() => void analyzeRecord("knowledge")}
+                  disabled={isProcessingTranscript}
+                >
+                  知识点
+                </button>
+                <button
+                  className="secondary-button compact-button"
+                  type="button"
+                  onClick={() => void analyzeRecord("difficulties")}
+                  disabled={isProcessingTranscript}
+                >
+                  重点难点
+                </button>
+                <button
+                  className="secondary-button compact-button"
+                  type="button"
+                  onClick={() => void analyzeRecord("qa")}
+                  disabled={isProcessingTranscript}
+                >
+                  复习问答
+                </button>
+              </div>
+              <div className="analysis-inline">
+                <input
+                  value={customPrompt}
+                  placeholder="自定义 Prompt"
+                  onChange={(event) => setCustomPrompt(event.target.value)}
+                />
+                <button
+                  className="secondary-button compact-button"
+                  type="button"
+                  onClick={() => void customAnalyzeRecord()}
+                  disabled={isProcessingTranscript || !customPrompt.trim()}
+                >
+                  自定义分析
+                </button>
+              </div>
+              <div className="analysis-inline">
+                <input value={qaQuestion} placeholder="针对记录提问" onChange={(event) => setQaQuestion(event.target.value)} />
+                <button
+                  className="secondary-button compact-button"
+                  type="button"
+                  onClick={() => void askRecord()}
+                  disabled={isProcessingTranscript || !qaQuestion.trim()}
+                >
+                  提问
+                </button>
+              </div>
+              {qaMessages.length > 0 ? (
+                <div className="qa-preview">
+                  {qaMessages.slice(-4).map((message, index) => (
+                    <p key={`${message.role}-${index}`}>
+                      <strong>{message.role === "user" ? "问" : "答"}：</strong>
+                      {message.content}
+                    </p>
+                  ))}
+                </div>
+              ) : null}
             </div>
           </div>
         ) : null}
@@ -562,6 +737,9 @@ export function App() {
           onClose={() => setIsSettingsOpen(false)}
           onSaved={handleSaveSettings}
         />
+      ) : null}
+      {isFileImportOpen ? (
+        <FileImportView settings={settings} onClose={() => setIsFileImportOpen(false)} onImported={handleFileImported} />
       ) : null}
       {isHistoryOpen ? <HistoryView onClose={() => setIsHistoryOpen(false)} /> : null}
     </main>

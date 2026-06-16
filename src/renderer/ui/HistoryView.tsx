@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { HistorySession } from "../../shared/types";
+import type { HotwordLibrary } from "../../shared/hotword-library";
 
 interface HistoryViewProps {
   onClose: () => void;
@@ -8,6 +9,7 @@ interface HistoryViewProps {
 export function HistoryView({ onClose }: HistoryViewProps) {
   const [query, setQuery] = useState("");
   const [sessions, setSessions] = useState<HistorySession[]>([]);
+  const [hotwordLibrary, setHotwordLibrary] = useState<HotwordLibrary>({ groups: [], activeGroupIds: [] });
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async (searchQuery = query): Promise<void> => {
@@ -22,6 +24,10 @@ export function HistoryView({ onClose }: HistoryViewProps) {
   useEffect(() => {
     void load("");
   }, [load]);
+
+  useEffect(() => {
+    void window.lectureCaption.hotwords.listGroups().then(setHotwordLibrary).catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -64,6 +70,40 @@ export function HistoryView({ onClose }: HistoryViewProps) {
     await load();
   };
 
+  const suggestTerms = async (session: HistorySession): Promise<void> => {
+    try {
+      let library = hotwordLibrary;
+      if (library.groups.length === 0) {
+        library = await window.lectureCaption.hotwords.saveGroup({ name: "默认课程", words: [], auto: true });
+      }
+      const group = library.groups.find((item) => library.activeGroupIds.includes(item.id)) ?? library.groups[0];
+      if (!group) {
+        return;
+      }
+
+      const suggestion = await window.lectureCaption.hotwords.suggest(session.filePath, group.id, false);
+      if (suggestion.candidates.length === 0) {
+        window.alert("没有发现新的候选热词");
+        return;
+      }
+
+      const accepted = window.prompt("确认加入分组的热词，每行一个", suggestion.candidates.join("\n"));
+      if (accepted === null) {
+        return;
+      }
+
+      const nextWords = [...group.words, ...accepted.split(/\r?\n/)];
+      const nextLibrary = await window.lectureCaption.hotwords.saveGroup({
+        ...group,
+        words: nextWords,
+        auto: true
+      });
+      setHotwordLibrary(nextLibrary);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+
   return (
     <div className="modal-backdrop" role="presentation">
       <div className="history-modal" role="dialog" aria-modal="true" aria-labelledby="history-title">
@@ -89,8 +129,12 @@ export function HistoryView({ onClose }: HistoryViewProps) {
               <article className="history-item" key={session.id}>
                 <div className="history-item-main">
                   <h3>{session.title}</h3>
-                  <p>{formatHistoryDate(session.createdAt)} · {session.audioSource || "未知来源"} · {session.languageHint || "未知语言"}</p>
+                  <p>
+                    {formatHistoryDate(session.createdAt)} · {sourceLabel(session.source)} · {session.audioSource || "未知来源"} ·{" "}
+                    {session.languageHint || "未知语言"}
+                  </p>
                   {session.tags.length > 0 ? <p className="history-tags">{session.tags.join(" / ")}</p> : null}
+                  {session.audioPath ? <p className="history-tags">音频：{session.originalFileName || session.audioPath}</p> : null}
                 </div>
                 <div className="record-actions">
                   <button className="secondary-button compact-button" type="button" onClick={() => void window.lectureCaption.history.open(session.filePath)}>
@@ -105,6 +149,27 @@ export function HistoryView({ onClose }: HistoryViewProps) {
                   <button className="secondary-button compact-button" type="button" onClick={() => void editTags(session)}>
                     标签
                   </button>
+                  <button className="secondary-button compact-button" type="button" onClick={() => void suggestTerms(session)}>
+                    提取术语
+                  </button>
+                  {session.audioPath ? (
+                    <>
+                      <button
+                        className="secondary-button compact-button"
+                        type="button"
+                        onClick={() => void window.lectureCaption.audio.open(session.audioPath || "")}
+                      >
+                        播放音频
+                      </button>
+                      <button
+                        className="secondary-button compact-button"
+                        type="button"
+                        onClick={() => void window.lectureCaption.audio.showInFolder(session.audioPath || "")}
+                      >
+                        定位音频
+                      </button>
+                    </>
+                  ) : null}
                   <button className="secondary-button compact-button danger-button" type="button" onClick={() => void remove(session)}>
                     删除
                   </button>
@@ -116,6 +181,10 @@ export function HistoryView({ onClose }: HistoryViewProps) {
       </div>
     </div>
   );
+}
+
+function sourceLabel(source: HistorySession["source"]): string {
+  return source === "file" ? "文件" : "实时";
 }
 
 function formatHistoryDate(value: string): string {

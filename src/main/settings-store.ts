@@ -13,6 +13,7 @@ interface SettingsFile {
   captionWindow?: Partial<AppSettings["captionWindow"]>;
   hotwords?: string;
   allowRemoteTextProcessing?: boolean;
+  preserveLiveAudio?: boolean;
   encryptedApiKey?: string;
 }
 
@@ -37,7 +38,8 @@ export async function saveSettings(input: SaveSettingsInput): Promise<AppSetting
       configuration: input.configuration,
       captionWindow: sanitizeCaptionWindowSettings(input.captionWindow),
       hotwords: input.hotwords,
-      allowRemoteTextProcessing: input.allowRemoteTextProcessing
+      allowRemoteTextProcessing: input.allowRemoteTextProcessing,
+      preserveLiveAudio: input.preserveLiveAudio
     };
 
     if (input.clearApiKey) {
@@ -98,6 +100,7 @@ function settingsFileToAppSettings(file: SettingsFile): AppSettings {
     captionWindow: sanitizeCaptionWindowSettings(file.captionWindow),
     hotwords: file.hotwords ?? DEFAULT_SETTINGS.hotwords,
     allowRemoteTextProcessing: file.allowRemoteTextProcessing ?? DEFAULT_SETTINGS.allowRemoteTextProcessing,
+    preserveLiveAudio: file.preserveLiveAudio ?? DEFAULT_SETTINGS.preserveLiveAudio,
     hasApiKey: Boolean(file.encryptedApiKey)
   };
 }

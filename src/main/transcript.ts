@@ -17,6 +17,18 @@ const SECTION_MARKERS: Record<string, { start: string; end: string }> = {
   summary: {
     start: "<!-- LectureCaption:section:summary:start -->",
     end: "<!-- LectureCaption:section:summary:end -->"
+  },
+  analysis: {
+    start: "<!-- LectureCaption:section:analysis:start -->",
+    end: "<!-- LectureCaption:section:analysis:end -->"
+  },
+  custom: {
+    start: "<!-- LectureCaption:section:custom:start -->",
+    end: "<!-- LectureCaption:section:custom:end -->"
+  },
+  qa: {
+    start: "<!-- LectureCaption:section:qa:start -->",
+    end: "<!-- LectureCaption:section:qa:end -->"
   }
 };
 
@@ -45,18 +57,26 @@ export async function startTranscript(metadata: TranscriptMetadata): Promise<str
   const fileName = `${formatDateForFileName(startedAt)}_${randomUUID().slice(0, 8)}_lecture_caption.md`;
   const filePath = join(directory, fileName);
 
+  const metadataLines = [
+    `- 时间：${formatDateForDisplay(startedAt)}`,
+    `- 识别模型：${metadata.model}`,
+    `- 记录来源：${sourceLabel(metadata.source)}`,
+    `- 音频来源：${metadata.audioSource}`,
+    `- 来源类型：${sourceKindLabel(metadata.audioSourceKind)}`,
+    metadata.originalFileName ? `- 原文件名：${metadata.originalFileName}` : "",
+    metadata.audioPath ? `- 归档音频：${metadata.audioPath}` : "",
+    `- 目标采样率：${Math.round(metadata.configuration.targetSampleRate)} Hz`,
+    `- 句末静音阈值：${metadata.configuration.maxSentenceSilence} ms`,
+    `- 语言提示：${metadata.configuration.languageHint}`,
+    `- 热词数量：${metadata.hotwordCount}`,
+    metadata.activeHotwordGroups?.length ? `- 启用热词分组：${metadata.activeHotwordGroups.join("、")}` : ""
+  ].filter(Boolean);
+
   const header = `# LectureCaption 讲座记录
 
 ## 基本信息
 
-- 时间：${formatDateForDisplay(startedAt)}
-- 识别模型：${metadata.model}
-- 音频来源：${metadata.audioSource}
-- 来源类型：${sourceKindLabel(metadata.audioSourceKind)}
-- 目标采样率：${Math.round(metadata.configuration.targetSampleRate)} Hz
-- 句末静音阈值：${metadata.configuration.maxSentenceSilence} ms
-- 语言提示：${metadata.configuration.languageHint}
-- 热词数量：${metadata.hotwordCount}
+${metadataLines.join("\n")}
 
 ## 实时转写原文
 
@@ -92,6 +112,18 @@ export async function appendSummaryTranscript(filePath: string, summaryText: str
   await appendSection(filePath, "讲座总结", "summary", summaryText);
 }
 
+export async function appendAnalysisTranscript(filePath: string, title: string, content: string): Promise<void> {
+  await appendSection(filePath, title, "analysis", content);
+}
+
+export async function appendCustomAnalysisTranscript(filePath: string, prompt: string, content: string): Promise<void> {
+  await appendSection(filePath, "自定义分析", "custom", `### Prompt\n\n${prompt.trim()}\n\n### 结果\n\n${content.trim()}`);
+}
+
+export async function appendQuestionAnswerTranscript(filePath: string, question: string, answer: string): Promise<void> {
+  await appendToSection(filePath, "问答记录", "qa", `### 问题\n\n${question.trim()}\n\n### 回答\n\n${answer.trim()}`);
+}
+
 export async function readTranscript(filePath: string): Promise<string> {
   const safePath = assertTranscriptPath(filePath);
   await waitForFileQueue(safePath);
@@ -100,6 +132,22 @@ export async function readTranscript(filePath: string): Promise<string> {
 
 export async function finishTranscript(): Promise<void> {
   await Promise.all([...fileWriteQueues.values()]);
+}
+
+async function appendToSection(filePath: string, title: string, markerName: keyof typeof SECTION_MARKERS, content: string): Promise<void> {
+  const safePath = assertTranscriptPath(filePath);
+  await enqueueFileWrite(safePath, async () => {
+    const current = await readFile(safePath, "utf8");
+    const markers = SECTION_MARKERS[markerName];
+    const addition = `${content.trim()}\n\n`;
+    const markerEndIndex = current.indexOf(markers.end);
+    if (markerEndIndex >= 0) {
+      await writeFile(safePath, `${current.slice(0, markerEndIndex)}${addition}${current.slice(markerEndIndex)}`, "utf8");
+      return;
+    }
+
+    await appendFile(safePath, `\n## ${title}\n\n${markers.start}\n${addition}${markers.end}\n`, "utf8");
+  });
 }
 
 async function appendSection(filePath: string, title: string, markerName: keyof typeof SECTION_MARKERS, content: string): Promise<void> {
@@ -159,6 +207,15 @@ function sourceKindLabel(kind: TranscriptMetadata["audioSourceKind"]): string {
       return "系统声音";
     case "unknown":
       return "未知";
+  }
+}
+
+function sourceLabel(source: TranscriptMetadata["source"]): string {
+  switch (source) {
+    case "live":
+      return "实时识别";
+    case "file":
+      return "文件转写";
   }
 }
 

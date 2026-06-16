@@ -155,6 +155,48 @@ button:disabled {
   gap: 8px;
 }
 
+.analysis-panel {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 10px;
+  margin-top: 4px;
+  border-top: 1px solid #e5e7eb;
+  padding-top: 12px;
+}
+
+.analysis-inline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.analysis-inline input {
+  min-width: 0;
+  min-height: 30px;
+  border: 1px solid #d8dee9;
+  border-radius: 8px;
+  padding: 0 10px;
+}
+
+.compact-toggle {
+  margin-top: 0;
+}
+
+.qa-preview {
+  display: grid;
+  gap: 6px;
+  border-radius: 8px;
+  background: #f8fafc;
+  padding: 10px;
+}
+
+.qa-preview p {
+  margin: 0;
+  color: #334155;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .compact-button {
   min-height: 30px;
   padding: 0 10px;
@@ -391,6 +433,84 @@ button:disabled {
   color: #64748b;
   font-size: 12px;
   line-height: 1.45;
+}
+
+.inline-note {
+  align-self: center;
+  min-width: 0;
+  overflow: hidden;
+  color: #64748b;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-section {
+  margin-top: 16px;
+  border-top: 1px solid #e5e7eb;
+  padding-top: 14px;
+}
+
+.settings-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.hotword-group-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.hotword-group-item {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fff;
+  padding: 0 10px;
+  color: #334155;
+  text-align: left;
+  cursor: pointer;
+}
+
+.hotword-group-item.selected {
+  border-color: #2563eb;
+  background: #eff6ff;
+}
+
+.hotword-group-item span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hotword-group-item small {
+  color: #64748b;
+}
+
+.progress-panel {
+  display: grid;
+  gap: 4px;
+  margin-top: 14px;
+  border-radius: 8px;
+  background: #f8fafc;
+  padding: 12px;
+}
+
+.progress-panel strong {
+  color: #111827;
+  font-size: 13px;
+}
+
+.progress-panel span {
+  color: #64748b;
+  font-size: 12px;
 }
 
 .history-list {

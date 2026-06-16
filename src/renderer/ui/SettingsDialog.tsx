@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { AppSettings, ASRModel } from "../../shared/types";
 import { modelDisplayName } from "../../shared/types";
 import { appErrorFromUnknown, normalizeMicrophoneError } from "../../shared/errors";
+import type { HotwordGroup, HotwordLibrary } from "../../shared/hotword-library";
 
 interface SettingsDialogProps {
   settings: AppSettings;
@@ -25,6 +26,11 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
   const [captionOpacity, setCaptionOpacity] = useState(settings.captionWindow.opacity);
   const [hotwords, setHotwords] = useState(settings.hotwords);
   const [allowRemoteTextProcessing, setAllowRemoteTextProcessing] = useState(settings.allowRemoteTextProcessing);
+  const [preserveLiveAudio, setPreserveLiveAudio] = useState(settings.preserveLiveAudio);
+  const [hotwordLibrary, setHotwordLibrary] = useState<HotwordLibrary>({ groups: [], activeGroupIds: [] });
+  const [selectedGroupId, setSelectedGroupId] = useState("");
+  const [groupName, setGroupName] = useState("");
+  const [groupWords, setGroupWords] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   const loadAudioInputDevices = useCallback(async (): Promise<void> => {
@@ -40,6 +46,16 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
     void loadAudioInputDevices();
   }, [loadAudioInputDevices]);
 
+  useEffect(() => {
+    void loadHotwordLibrary();
+  }, []);
+
+  useEffect(() => {
+    const selected = hotwordLibrary.groups.find((group) => group.id === selectedGroupId);
+    setGroupName(selected?.name ?? "");
+    setGroupWords(selected?.words.join("\n") ?? "");
+  }, [hotwordLibrary.groups, selectedGroupId]);
+
   const requestMicrophoneAccess = async (): Promise<void> => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -52,6 +68,10 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
 
   const save = async (): Promise<void> => {
     try {
+      if (selectedGroupId && groupName.trim()) {
+        await saveCurrentGroup();
+      }
+      await window.lectureCaption.hotwords.setActive(hotwordLibrary.activeGroupIds);
       const nextSettings = await window.lectureCaption.settings.save({
         selectedModel,
         usesMockASR,
@@ -70,13 +90,88 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
           opacity: captionOpacity
         },
         hotwords,
-        allowRemoteTextProcessing
+        allowRemoteTextProcessing,
+        preserveLiveAudio
       });
       onSaved(nextSettings);
       onClose();
     } catch (reason) {
       setError(appErrorFromUnknown(reason).message);
     }
+  };
+
+  const loadHotwordLibrary = async (): Promise<void> => {
+    try {
+      const library = await window.lectureCaption.hotwords.listGroups();
+      setHotwordLibrary(library);
+      setSelectedGroupId((current) => current || library.groups[0]?.id || "");
+    } catch (reason) {
+      setError(appErrorFromUnknown(reason).message);
+    }
+  };
+
+  const createGroup = async (): Promise<void> => {
+    try {
+      const library = await window.lectureCaption.hotwords.saveGroup({
+        name: "新热词分组",
+        words: [],
+        auto: false
+      });
+      setHotwordLibrary(library);
+      setSelectedGroupId(library.groups.at(-1)?.id ?? "");
+    } catch (reason) {
+      setError(appErrorFromUnknown(reason).message);
+    }
+  };
+
+  const saveCurrentGroup = async (): Promise<void> => {
+    if (!groupName.trim()) {
+      return;
+    }
+
+    try {
+      const library = await window.lectureCaption.hotwords.saveGroup({
+        id: selectedGroupId || undefined,
+        name: groupName,
+        words: groupWords.split(/\r?\n/),
+        auto: selectedGroup(hotwordLibrary, selectedGroupId)?.auto ?? false
+      });
+      setHotwordLibrary(library);
+      setSelectedGroupId((current) => current || library.groups.at(-1)?.id || "");
+    } catch (reason) {
+      setError(appErrorFromUnknown(reason).message);
+      throw reason;
+    }
+  };
+
+  const deleteCurrentGroup = async (): Promise<void> => {
+    if (!selectedGroupId) {
+      return;
+    }
+
+    try {
+      const library = await window.lectureCaption.hotwords.deleteGroup(selectedGroupId);
+      setHotwordLibrary(library);
+      setSelectedGroupId(library.groups[0]?.id || "");
+    } catch (reason) {
+      setError(appErrorFromUnknown(reason).message);
+    }
+  };
+
+  const toggleActiveGroup = (group: HotwordGroup): void => {
+    setHotwordLibrary((current) => {
+      const active = new Set(current.activeGroupIds);
+      if (active.has(group.id)) {
+        active.delete(group.id);
+      } else {
+        active.add(group.id);
+      }
+
+      return {
+        ...current,
+        activeGroupIds: [...active]
+      };
+    });
   };
 
   const openLogs = async (): Promise<void> => {
@@ -210,9 +305,65 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
         </label>
 
         <label className="field">
-          <span>热词表（每行一个）</span>
+          <span>全局热词表（每行一个）</span>
           <textarea value={hotwords} rows={6} onChange={(event) => setHotwords(event.target.value)} />
         </label>
+
+        <section className="settings-section">
+          <div className="settings-section-header">
+            <strong>分组热词库</strong>
+            <button className="secondary-button compact-button" type="button" onClick={() => void createGroup()}>
+              新建分组
+            </button>
+          </div>
+          {hotwordLibrary.groups.length === 0 ? (
+            <p className="field-help">暂无热词分组。分组启用后会在实时识别和文件转写记录中合并统计。</p>
+          ) : (
+            <div className="hotword-group-list">
+              {hotwordLibrary.groups.map((group) => (
+                <button
+                  key={group.id}
+                  className={`hotword-group-item${group.id === selectedGroupId ? " selected" : ""}`}
+                  type="button"
+                  onClick={() => setSelectedGroupId(group.id)}
+                >
+                  <input
+                    type="checkbox"
+                    checked={hotwordLibrary.activeGroupIds.includes(group.id)}
+                    onChange={() => toggleActiveGroup(group)}
+                    onClick={(event) => event.stopPropagation()}
+                  />
+                  <span>{group.name}</span>
+                  <small>{group.words.length}</small>
+                </button>
+              ))}
+            </div>
+          )}
+          {selectedGroupId ? (
+            <>
+              <label className="field">
+                <span>分组名称</span>
+                <input value={groupName} onChange={(event) => setGroupName(event.target.value)} />
+              </label>
+              <label className="field">
+                <span>分组热词（每行一个）</span>
+                <textarea value={groupWords} rows={5} onChange={(event) => setGroupWords(event.target.value)} />
+              </label>
+              <div className="inline-actions">
+                <button
+                  className="secondary-button compact-button"
+                  type="button"
+                  onClick={() => void saveCurrentGroup().catch(() => undefined)}
+                >
+                  保存分组
+                </button>
+                <button className="secondary-button compact-button danger-button" type="button" onClick={() => void deleteCurrentGroup()}>
+                  删除分组
+                </button>
+              </div>
+            </>
+          ) : null}
+        </section>
 
         <label className="toggle-field">
           <input
@@ -226,6 +377,13 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
         <p className="field-help">
           关闭时仅使用本地规则整理和摘要；开启后会用已保存的 DashScope API Key 调用文本模型。
         </p>
+
+        <label className="toggle-field">
+          <input type="checkbox" checked={preserveLiveAudio} onChange={(event) => setPreserveLiveAudio(event.target.checked)} />
+          <span>实时会话结束时保留原始 WAV 录音</span>
+        </label>
+
+        <p className="field-help">默认关闭以节省磁盘空间；16kHz 单声道约 115MB/小时。</p>
 
         <div className="inline-actions">
           <button className="secondary-button" type="button" onClick={() => setHotwords("")}>
@@ -249,6 +407,10 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
       </div>
     </div>
   );
+}
+
+function selectedGroup(library: HotwordLibrary, id: string): HotwordGroup | undefined {
+  return library.groups.find((group) => group.id === id);
 }
 
 function audioInputDeviceLabel(device: MediaDeviceInfo, index: number): string {

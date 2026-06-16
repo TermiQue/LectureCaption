@@ -1,0 +1,105 @@
+import { app, shell } from "electron";
+import { randomUUID } from "node:crypto";
+import { copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { basename, extname, join, relative, resolve } from "node:path";
+import { assertTranscriptPath } from "./transcript";
+
+const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
+type PcmFrame = ArrayBuffer | ArrayBufferView;
+
+export function audioArchiveDirectory(): string {
+  return join(app.getPath("documents"), "LectureCaption", "Audio");
+}
+
+export function assertAudioPath(filePath: string): string {
+  const directory = resolve(audioArchiveDirectory());
+  const resolved = resolve(filePath);
+  const pathRelativeToDirectory = relative(directory, resolved);
+  if (pathRelativeToDirectory.startsWith("..") || pathRelativeToDirectory === "" || pathRelativeToDirectory.startsWith("/")) {
+    throw new Error("音频路径不在 LectureCaption Audio 目录内");
+  }
+
+  return resolved;
+}
+
+export async function archiveAudioFile(sourcePath: string): Promise<string> {
+  const sourceStats = await stat(sourcePath);
+  if (!sourceStats.isFile()) {
+    throw new Error("请选择有效的音频或视频文件");
+  }
+  if (sourceStats.size > MAX_ARCHIVE_BYTES) {
+    throw new Error("文件超过 2GB，当前版本暂不支持归档");
+  }
+
+  const directory = audioArchiveDirectory();
+  await mkdir(directory, { recursive: true });
+  const extension = extname(sourcePath).slice(0, 16) || ".bin";
+  const name = sanitizeFileStem(basename(sourcePath, extname(sourcePath)));
+  const targetPath = join(directory, `${timestampForFileName()}_${randomUUID().slice(0, 8)}_${name}${extension}`);
+  await copyFile(sourcePath, targetPath);
+  return targetPath;
+}
+
+export async function saveLivePcmRecording(
+  transcriptFilePath: string,
+  frames: PcmFrame[],
+  sampleRate: number
+): Promise<string> {
+  const safeTranscriptPath = assertTranscriptPath(transcriptFilePath);
+  const directory = audioArchiveDirectory();
+  await mkdir(directory, { recursive: true });
+  const transcriptStem = sanitizeFileStem(basename(safeTranscriptPath, ".md"));
+  const audioPath = join(directory, `${transcriptStem}.wav`);
+  await writeFile(audioPath, buildWavFile(frames, sampleRate));
+  return audioPath;
+}
+
+export async function openAudioPath(filePath: string): Promise<void> {
+  const result = await shell.openPath(assertAudioPath(filePath));
+  if (result) {
+    throw new Error(result);
+  }
+}
+
+export function showAudioInFolder(filePath: string): void {
+  shell.showItemInFolder(assertAudioPath(filePath));
+}
+
+export async function readArchivedAudio(filePath: string): Promise<Buffer> {
+  return readFile(assertAudioPath(filePath));
+}
+
+function buildWavFile(frames: PcmFrame[], sampleRate: number): Buffer {
+  const pcmBuffers = frames.map((frame) =>
+    frame instanceof ArrayBuffer ? Buffer.from(frame) : Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength)
+  );
+  const dataSize = pcmBuffers.reduce((total, buffer) => total + buffer.byteLength, 0);
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + dataSize, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(dataSize, 40);
+  return Buffer.concat([header, ...pcmBuffers]);
+}
+
+function sanitizeFileStem(value: string): string {
+  return value.replace(/[^\w.-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 80) || "audio";
+}
+
+function timestampForFileName(): string {
+  const date = new Date();
+  return [
+    date.getFullYear(),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0")
+  ].join("-") + `_${String(date.getHours()).padStart(2, "0")}-${String(date.getMinutes()).padStart(2, "0")}-${String(date.getSeconds()).padStart(2, "0")}`;
+}

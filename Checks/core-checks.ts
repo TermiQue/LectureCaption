@@ -1,9 +1,17 @@
-import { refineTranscriptMarkdown, summarizeTranscriptMarkdown } from "../src/main/text-refine";
+import { parseTranscriptionSegments } from "../src/main/file-transcribe";
+import {
+  analyzeTranscriptMarkdown,
+  askTranscriptMarkdown,
+  refineTranscriptMarkdown,
+  suggestTranscriptHotwords,
+  summarizeTranscriptMarkdown
+} from "../src/main/text-refine";
 import { createSilentPcmFrame, floatToInt16, resampleLinear, StatefulLinearResampler } from "../src/shared/audio";
 import { sanitizeCaptionWindowSettings } from "../src/shared/caption-window-settings";
 import { normalizeAsrError } from "../src/shared/errors";
 import { buildFinishTask, buildRunTask, classifySentence } from "../src/shared/fun-asr-protocol";
 import { parseHotwords } from "../src/shared/hotwords";
+import { activeHotwordGroupNames, activeHotwords, mergeHotwords } from "../src/shared/hotword-library";
 import { formatTimestamp } from "../src/shared/types";
 
 function expect(condition: boolean, message: string): void {
@@ -126,6 +134,33 @@ Linux   0.11 `);
   expect(hotwords[2] === "Linux 0.11", "Hotwords should normalize internal spaces");
 }
 
+function checkHotwordLibrary(): void {
+  const library = {
+    groups: [
+      {
+        id: "os",
+        name: "操作系统",
+        words: ["TCP", "UDP"],
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        auto: false
+      },
+      {
+        id: "db",
+        name: "数据库",
+        words: ["SQL"],
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        auto: false
+      }
+    ],
+    activeGroupIds: ["os"]
+  };
+  expect(activeHotwords(library).join(",") === "TCP,UDP", "Active hotwords should include enabled groups only");
+  expect(activeHotwordGroupNames(library)[0] === "操作系统", "Active hotword group names should be returned");
+  expect(mergeHotwords(["TCP"], "TCP\nHTTP").join(",") === "TCP,HTTP", "Merged hotwords should deduplicate");
+}
+
 function checkCaptionWindowSettings(): void {
   const settings = sanitizeCaptionWindowSettings({
     width: -1,
@@ -153,12 +188,45 @@ function checkTextRefine(): void {
 <!-- LectureCaption:section:raw:start -->
 [00:01] 今天介绍 TCP
 [00:05] 需要注意 UDP 的区别
+[00:08] TCP 重传机制是重点
 <!-- LectureCaption:section:raw:end -->
 `;
   const refined = refineTranscriptMarkdown(markdown, ["TCP", "UDP"]);
   expect(refined.includes("术语参考：TCP、UDP"), "Refined text should include hotword reference");
   const summary = summarizeTranscriptMarkdown(`${markdown}\n## 整理后文本\n\n${refined}`, ["TCP"]);
   expect(summary.includes("## 一、主题概述"), "Summary should contain structured sections");
+  expect(analyzeTranscriptMarkdown(markdown, "knowledge", ["TCP"]).includes("知识点"), "Analysis fallback should produce sections");
+  expect(askTranscriptMarkdown(markdown, "TCP 是什么").includes("TCP"), "QA fallback should return matching source text");
+  expect(suggestTranscriptHotwords(markdown, []).includes("TCP"), "Hotword suggestion should extract repeated terms");
+}
+
+function checkFileTranscriptionParsing(): void {
+  const segments = parseTranscriptionSegments({
+    properties: {
+      original_duration_in_milliseconds: 3_000
+    },
+    transcripts: [
+      {
+        text: "测试文件转写。",
+        sentences: [
+          {
+            begin_time: 100,
+            end_time: 900,
+            text: "测试文件。",
+            sentence_id: 1
+          },
+          {
+            begin_time: 900,
+            end_time: 1_800,
+            text: "转写完成。",
+            sentence_id: 2
+          }
+        ]
+      }
+    ]
+  });
+  expect(segments.length === 2, "File transcription parser should return sentence segments");
+  expect(segments[0].startTime === 0.1 && segments[1].endTime === 1.8, "File transcription parser should convert ms timestamps");
 }
 
 checkResampling();
@@ -170,8 +238,10 @@ checkClassifySentence();
 checkFormatting();
 checkSilentFrame();
 checkHotwords();
+checkHotwordLibrary();
 checkCaptionWindowSettings();
 checkErrorMapping();
 checkTextRefine();
+checkFileTranscriptionParsing();
 
 console.log("LectureCaption TypeScript checks passed");

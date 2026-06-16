@@ -1,6 +1,8 @@
 export type CaptionSessionState = "idle" | "connecting" | "running" | "paused" | "stopping" | "failed";
 
 export type ASRModel = "fun-asr-realtime-2026-02-28";
+export type FileTranscribeModel = "paraformer-v2";
+export type TranscriptSource = "live" | "file";
 
 export interface CaptionConfiguration {
   targetSampleRate: number;
@@ -33,6 +35,7 @@ export interface AppSettings {
   captionWindow: CaptionWindowSettings;
   hotwords: string;
   allowRemoteTextProcessing: boolean;
+  preserveLiveAudio: boolean;
   hasApiKey: boolean;
 }
 
@@ -45,17 +48,22 @@ export interface SaveSettingsInput {
   captionWindow: CaptionWindowSettings;
   hotwords: string;
   allowRemoteTextProcessing: boolean;
+  preserveLiveAudio: boolean;
   apiKey?: string;
   clearApiKey?: boolean;
 }
 
 export interface TranscriptMetadata {
   startedAt: string;
-  model: ASRModel;
+  model: ASRModel | FileTranscribeModel;
+  source: TranscriptSource;
   audioSource: string;
   audioSourceKind: AudioSourceKind;
+  audioPath?: string;
+  originalFileName?: string;
   configuration: CaptionConfiguration;
   hotwordCount: number;
+  activeHotwordGroups?: string[];
 }
 
 export interface CaptionWindowPayload {
@@ -104,8 +112,11 @@ export interface HistorySession {
   filePath: string;
   createdAt: string;
   model: string;
+  source: TranscriptSource;
   audioSource: string;
   audioSourceKind: AudioSourceKind;
+  audioPath?: string;
+  originalFileName?: string;
   languageHint: string;
   durationSeconds: number;
   summary: string;
@@ -114,6 +125,57 @@ export interface HistorySession {
 
 export interface HistorySearchInput {
   query: string;
+}
+
+export interface FilePickResult {
+  filePath: string;
+  name: string;
+  size: number;
+}
+
+export interface FileTranscribeInput {
+  sourceFilePath?: string;
+  fileUrl?: string;
+  languageHint: string;
+}
+
+export interface FileTranscribeProgress {
+  taskId: string | null;
+  state: "archiving" | "uploading" | "submitted" | "running" | "writing" | "succeeded" | "failed";
+  message?: string;
+}
+
+export interface FileTranscribeResult {
+  taskId: string;
+  filePath: string;
+  audioPath?: string;
+  originalFileName?: string;
+  sourceUrl: string;
+  segments: CaptionSegment[];
+  durationSeconds: number;
+}
+
+export type TranscriptAnalysisDimension = "logic" | "knowledge" | "difficulties" | "qa";
+
+export interface TranscriptAnalysisResult {
+  filePath: string;
+  title: string;
+  content: string;
+}
+
+export interface TranscriptAskMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface TranscriptAskResult {
+  filePath: string;
+  answer: string;
+}
+
+export interface HotwordSuggestionResult {
+  groupId: string;
+  candidates: string[];
 }
 
 type RealtimeEventBase = { sessionId?: string };
@@ -164,6 +226,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   captionWindow: DEFAULT_CAPTION_WINDOW_SETTINGS,
   hotwords: "",
   allowRemoteTextProcessing: false,
+  preserveLiveAudio: false,
   hasApiKey: false
 };
 

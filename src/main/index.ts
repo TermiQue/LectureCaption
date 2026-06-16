@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  dialog,
   ipcMain,
   screen,
   shell,
@@ -10,10 +11,14 @@ import {
   type Rectangle
 } from "electron";
 import { randomUUID } from "node:crypto";
+import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { createAsrSession, type RealtimeAsrSession } from "./fun-asr";
 import { loadAPIKey, loadSettings, saveSettings, updateCaptionWindowSettings } from "./settings-store";
 import {
+  appendAnalysisTranscript,
+  appendCustomAnalysisTranscript,
+  appendQuestionAnswerTranscript,
   appendRefinedTranscript,
   appendSummaryTranscript,
   appendTranscript,
@@ -23,24 +28,47 @@ import {
   startTranscript
 } from "./transcript";
 import { logEvent, openLogsDirectory } from "./logger";
-import { refineTranscriptWithModel, summarizeTranscriptWithModel } from "./text-refine";
+import {
+  analyzeTranscriptWithModel,
+  askTranscriptWithModel,
+  customAnalyzeTranscriptWithModel,
+  refineTranscriptWithModel,
+  summarizeTranscriptWithModel,
+  suggestHotwordsWithModel
+} from "./text-refine";
 import { parseHotwords } from "../shared/hotwords";
+import { mergeHotwords, type HotwordGroup } from "../shared/hotword-library";
 import {
   deleteHistorySession,
   indexTranscript,
   listHistory,
   renameHistorySession,
   tagHistorySession,
+  updateHistoryAudio,
   updateHistorySummary
 } from "./history-store";
+import { openAudioPath, saveLivePcmRecording, showAudioInFolder } from "./audio-archive";
+import { transcribeFile } from "./file-transcribe";
+import {
+  deleteHotwordGroup,
+  getActiveHotwords,
+  getActiveHotwordGroupNames,
+  listHotwordGroups,
+  saveHotwordGroup,
+  setActiveHotwordGroups
+} from "./hotword-store";
 import {
   DEFAULT_RUNTIME_STATS,
   DEFAULT_SETTINGS,
   type AsrRuntimeStats,
   type AsrSessionConfig,
   type CaptionWindowPayload,
+  type FileTranscribeInput,
+  type FileTranscribeProgress,
   type RealtimeEvent,
   type SaveSettingsInput,
+  type TranscriptAnalysisDimension,
+  type TranscriptAskMessage,
   type TranscriptMetadata
 } from "../shared/types";
 
@@ -55,6 +83,7 @@ let lastStatsSentAt = 0;
 let pendingCaptionSettingsTimer: NodeJS.Timeout | null = null;
 let captionWindowLoaded = false;
 let lastCaptionPayload: CaptionWindowPayload | null = null;
+const pickedFiles = new Set<string>();
 
 function createMainWindow(): BrowserWindowType {
   mainWindow = new BrowserWindow({
@@ -226,6 +255,7 @@ function registerIpc(): void {
   ipcMain.handle("asr:start", async (event, config: AsrSessionConfig) => {
     assertMainSender(event);
     const safeConfig = sanitizeAsrConfig(config);
+    safeConfig.hotwords = normalizeHotwords(mergeHotwords(safeConfig.hotwords, await getActiveHotwords()).join("\n"));
     const sessionId = randomUUID();
     void logEvent("asr.start", {
       model: safeConfig.model,
@@ -283,12 +313,20 @@ function registerIpc(): void {
   });
   ipcMain.handle("transcript:start", async (event, metadata: TranscriptMetadata) => {
     assertMainSender(event);
-    const filePath = await startTranscript(metadata);
+    const activeGroupNames = await getActiveHotwordGroupNames();
+    const allHotwords = mergeHotwords(parseHotwords(await loadSettings().then((settings) => settings.hotwords)), await getActiveHotwords());
+    const safeMetadata: TranscriptMetadata = {
+      ...metadata,
+      source: metadata.source === "file" ? "file" : "live",
+      hotwordCount: allHotwords.length || metadata.hotwordCount,
+      activeHotwordGroups: activeGroupNames
+    };
+    const filePath = await startTranscript(safeMetadata);
     void logEvent("transcript.created", {
       fileName: filePath.split("/").at(-1),
-      audioSourceKind: metadata.audioSourceKind
+      audioSourceKind: safeMetadata.audioSourceKind
     });
-    void indexTranscript(filePath, metadata);
+    void indexTranscript(filePath, safeMetadata);
     return filePath;
   });
   ipcMain.handle("transcript:append", (event, filePath: string, segment) => {
@@ -310,26 +348,192 @@ function registerIpc(): void {
     assertMainSender(event);
     shell.showItemInFolder(assertTranscriptPath(filePath));
   });
-  ipcMain.handle("transcript:refine", async (event, filePath: string) => {
+  ipcMain.handle("transcript:refine", async (event, filePath: string, useRemote: boolean) => {
     assertMainSender(event);
     const safePath = assertTranscriptPath(filePath);
     const [markdown, settings] = await Promise.all([readTranscript(safePath), loadSettings()]);
-    const apiKey = settings.allowRemoteTextProcessing ? await loadAPIKey().catch(() => "") : "";
-    const refinedText = await refineTranscriptWithModel(markdown, parseHotwords(settings.hotwords), apiKey);
+    const hotwords = mergeHotwords(parseHotwords(settings.hotwords), await getActiveHotwords());
+    const apiKey = useRemote && settings.allowRemoteTextProcessing ? await loadAPIKey().catch(() => "") : "";
+    const refinedText = await refineTranscriptWithModel(markdown, hotwords, apiKey);
     await appendRefinedTranscript(safePath, refinedText);
     void logEvent("transcript.refined", { fileName: safePath.split("/").at(-1), remote: Boolean(apiKey) });
     return { filePath: safePath, refinedText };
   });
-  ipcMain.handle("transcript:summarize", async (event, filePath: string) => {
+  ipcMain.handle("transcript:summarize", async (event, filePath: string, useRemote: boolean) => {
     assertMainSender(event);
     const safePath = assertTranscriptPath(filePath);
     const [markdown, settings] = await Promise.all([readTranscript(safePath), loadSettings()]);
-    const apiKey = settings.allowRemoteTextProcessing ? await loadAPIKey().catch(() => "") : "";
-    const summaryText = await summarizeTranscriptWithModel(markdown, parseHotwords(settings.hotwords), apiKey);
+    const hotwords = mergeHotwords(parseHotwords(settings.hotwords), await getActiveHotwords());
+    const apiKey = useRemote && settings.allowRemoteTextProcessing ? await loadAPIKey().catch(() => "") : "";
+    const summaryText = await summarizeTranscriptWithModel(markdown, hotwords, apiKey);
     await appendSummaryTranscript(safePath, summaryText);
     await updateHistorySummary(safePath, summaryText);
     void logEvent("transcript.summarized", { fileName: safePath.split("/").at(-1), remote: Boolean(apiKey) });
     return { filePath: safePath, summaryText };
+  });
+  ipcMain.handle("transcript:analyze", async (event, filePath: string, dimension: TranscriptAnalysisDimension, useRemote: boolean) => {
+    assertMainSender(event);
+    const safePath = assertTranscriptPath(filePath);
+    const [markdown, settings] = await Promise.all([readTranscript(safePath), loadSettings()]);
+    const hotwords = mergeHotwords(parseHotwords(settings.hotwords), await getActiveHotwords());
+    const apiKey = useRemote && settings.allowRemoteTextProcessing ? await loadAPIKey().catch(() => "") : "";
+    const title = analysisTitle(dimension);
+    const content = await analyzeTranscriptWithModel(markdown, sanitizeAnalysisDimension(dimension), hotwords, apiKey);
+    await appendAnalysisTranscript(safePath, title, content);
+    void logEvent("transcript.analyzed", { fileName: safePath.split("/").at(-1), dimension, remote: Boolean(apiKey) });
+    return { filePath: safePath, title, content };
+  });
+  ipcMain.handle("transcript:custom-analyze", async (event, filePath: string, prompt: string, useRemote: boolean) => {
+    assertMainSender(event);
+    const safePath = assertTranscriptPath(filePath);
+    const safePrompt = typeof prompt === "string" ? prompt.trim().slice(0, 4_000) : "";
+    if (!safePrompt) {
+      throw new Error("请输入自定义分析 Prompt");
+    }
+
+    const [markdown, settings] = await Promise.all([readTranscript(safePath), loadSettings()]);
+    const hotwords = mergeHotwords(parseHotwords(settings.hotwords), await getActiveHotwords());
+    const apiKey = useRemote && settings.allowRemoteTextProcessing ? await loadAPIKey().catch(() => "") : "";
+    const content = await customAnalyzeTranscriptWithModel(markdown, safePrompt, hotwords, apiKey);
+    await appendCustomAnalysisTranscript(safePath, safePrompt, content);
+    void logEvent("transcript.custom_analyzed", { fileName: safePath.split("/").at(-1), remote: Boolean(apiKey) });
+    return { filePath: safePath, title: "自定义分析", content };
+  });
+  ipcMain.handle(
+    "transcript:ask",
+    async (event, filePath: string, question: string, history: TranscriptAskMessage[], useRemote: boolean) => {
+      assertMainSender(event);
+      const safePath = assertTranscriptPath(filePath);
+      const safeQuestion = typeof question === "string" ? question.trim().slice(0, 2_000) : "";
+      if (!safeQuestion) {
+        throw new Error("请输入问题");
+      }
+
+      const [markdown, settings] = await Promise.all([readTranscript(safePath), loadSettings()]);
+      const apiKey = useRemote && settings.allowRemoteTextProcessing ? await loadAPIKey().catch(() => "") : "";
+      const answer = await askTranscriptWithModel(markdown, safeQuestion, sanitizeAskHistory(history), apiKey);
+      await appendQuestionAnswerTranscript(safePath, safeQuestion, answer);
+      void logEvent("transcript.asked", { fileName: safePath.split("/").at(-1), remote: Boolean(apiKey) });
+      return { filePath: safePath, answer };
+    }
+  );
+  ipcMain.handle("file:pick", async (event) => {
+    assertMainSender(event);
+    const options: Electron.OpenDialogOptions = {
+      title: "选择音频或视频文件",
+      properties: ["openFile"],
+      filters: [
+        { name: "音频和视频", extensions: ["wav", "mp3", "m4a", "aac", "flac", "ogg", "mp4", "mov", "mkv", "webm"] },
+        { name: "所有文件", extensions: ["*"] }
+      ]
+    };
+    const result = mainWindow ? await dialog.showOpenDialog(mainWindow, options) : await dialog.showOpenDialog(options);
+    if (result.canceled || result.filePaths.length === 0) {
+      return null;
+    }
+
+    const filePath = result.filePaths[0];
+    pickedFiles.add(filePath);
+    const stats = await stat(filePath);
+    return { filePath, name: filePath.split("/").at(-1) ?? filePath, size: stats.size };
+  });
+  ipcMain.handle("file:transcribe", async (event, input: FileTranscribeInput) => {
+    assertMainSender(event);
+    const safeInput = sanitizeFileTranscribeInput(input);
+    if (safeInput.sourceFilePath && !pickedFiles.has(safeInput.sourceFilePath)) {
+      throw new Error("请先通过导入按钮选择本地文件");
+    }
+
+    const settings = await loadSettings();
+    const activeGroupNames = await getActiveHotwordGroupNames();
+    const allHotwords = mergeHotwords(parseHotwords(settings.hotwords), await getActiveHotwords());
+    const emit = (progress: FileTranscribeProgress): void => {
+      event.sender.send("file:transcribe-progress", progress);
+    };
+    const result = await transcribeFile({
+      apiKey: await loadAPIKey(),
+      sourceFilePath: safeInput.sourceFilePath,
+      fileUrl: safeInput.fileUrl,
+      configuration: {
+        ...settings.configuration,
+        languageHint: safeInput.languageHint
+      },
+      emit
+    });
+    emit({ taskId: result.taskId, state: "writing", message: "正在写入 Markdown 记录" });
+    const metadata: TranscriptMetadata = {
+      startedAt: new Date().toISOString(),
+      model: "paraformer-v2",
+      source: "file",
+      audioSource: result.originalFileName || safeInput.fileUrl || "导入文件",
+      audioSourceKind: "unknown",
+      audioPath: result.audioPath,
+      originalFileName: result.originalFileName,
+      configuration: {
+        ...settings.configuration,
+        languageHint: safeInput.languageHint
+      },
+      hotwordCount: allHotwords.length,
+      activeHotwordGroups: activeGroupNames
+    };
+    const filePath = await startTranscript(metadata);
+    for (const segment of result.segments) {
+      await appendTranscript(filePath, segment);
+    }
+    await finishTranscript();
+    await indexTranscript(filePath, metadata);
+    emit({ taskId: result.taskId, state: "succeeded", message: "文件转写完成" });
+    void logEvent("file.transcribed", {
+      fileName: result.originalFileName,
+      segmentCount: result.segments.length,
+      hasAudioPath: Boolean(result.audioPath)
+    });
+    return { ...result, filePath };
+  });
+  ipcMain.handle("audio:save-live-recording", async (event, transcriptFilePath: string, frames: unknown[], sampleRate: number) => {
+    assertMainSender(event);
+    const buffers = Array.isArray(frames) ? frames.map(toBuffer).filter((item): item is Buffer => Boolean(item)) : [];
+    if (buffers.length === 0) {
+      throw new Error("没有可保存的实时录音音频");
+    }
+
+    const audioPath = await saveLivePcmRecording(assertTranscriptPath(transcriptFilePath), buffers, clampNumber(sampleRate, 8_000, 48_000, 16_000));
+    await updateHistoryAudio(assertTranscriptPath(transcriptFilePath), audioPath);
+    void logEvent("audio.live_saved", { fileName: audioPath.split("/").at(-1), frames: buffers.length });
+    return audioPath;
+  });
+  ipcMain.handle("audio:open", (event, filePath: string) => {
+    assertMainSender(event);
+    return openAudioPath(filePath);
+  });
+  ipcMain.handle("audio:show-in-folder", (event, filePath: string) => {
+    assertMainSender(event);
+    showAudioInFolder(filePath);
+  });
+  ipcMain.handle("hotwords:list-groups", (event) => {
+    assertMainSender(event);
+    return listHotwordGroups();
+  });
+  ipcMain.handle("hotwords:save-group", (event, group: Partial<HotwordGroup> & { id?: string; name: string; words: string[] }) => {
+    assertMainSender(event);
+    return saveHotwordGroup(group);
+  });
+  ipcMain.handle("hotwords:delete-group", (event, id: string) => {
+    assertMainSender(event);
+    return deleteHotwordGroup(String(id));
+  });
+  ipcMain.handle("hotwords:set-active", (event, ids: string[]) => {
+    assertMainSender(event);
+    return setActiveHotwordGroups(Array.isArray(ids) ? ids.map(String) : []);
+  });
+  ipcMain.handle("hotwords:suggest", async (event, filePath: string, groupId: string, useRemote: boolean) => {
+    assertMainSender(event);
+    const safePath = assertTranscriptPath(filePath);
+    const [markdown, settings, library] = await Promise.all([readTranscript(safePath), loadSettings(), listHotwordGroups()]);
+    const existing = library.groups.find((group) => group.id === groupId)?.words ?? [];
+    const apiKey = useRemote && settings.allowRemoteTextProcessing ? await loadAPIKey().catch(() => "") : "";
+    const candidates = await suggestHotwordsWithModel(markdown, existing, apiKey);
+    return { groupId, candidates };
   });
   ipcMain.handle("history:list", (event) => {
     assertMainSender(event);
@@ -624,9 +828,58 @@ function sanitizeSettingsInput(input: SaveSettingsInput): SaveSettingsInput {
     captionWindow: input.captionWindow,
     hotwords: normalizeHotwords(parseHotwords(typeof input.hotwords === "string" ? input.hotwords : "").join("\n")).join("\n"),
     allowRemoteTextProcessing: Boolean(input.allowRemoteTextProcessing),
+    preserveLiveAudio: Boolean(input.preserveLiveAudio),
     apiKey: typeof input.apiKey === "string" ? input.apiKey : undefined,
     clearApiKey: Boolean(input.clearApiKey)
   };
+}
+
+function sanitizeFileTranscribeInput(input: FileTranscribeInput): FileTranscribeInput {
+  const sourceFilePath = typeof input?.sourceFilePath === "string" ? input.sourceFilePath : undefined;
+  const fileUrl = typeof input?.fileUrl === "string" ? input.fileUrl.trim().slice(0, 4_000) : undefined;
+  return {
+    sourceFilePath,
+    fileUrl,
+    languageHint: sanitizeLanguageHint(input?.languageHint)
+  };
+}
+
+function sanitizeAnalysisDimension(value: unknown): TranscriptAnalysisDimension {
+  return value === "knowledge" || value === "difficulties" || value === "qa" || value === "logic" ? value : "logic";
+}
+
+function analysisTitle(dimension: TranscriptAnalysisDimension): string {
+  switch (sanitizeAnalysisDimension(dimension)) {
+    case "logic":
+      return "深度分析：逻辑梳理";
+    case "knowledge":
+      return "深度分析：知识点提取";
+    case "difficulties":
+      return "深度分析：重点难点";
+    case "qa":
+      return "深度分析：关键问题与解答";
+  }
+}
+
+function sanitizeAskHistory(history: unknown): TranscriptAskMessage[] {
+  if (!Array.isArray(history)) {
+    return [];
+  }
+
+  return history
+    .filter((message): message is TranscriptAskMessage => {
+      return (
+        typeof message === "object" &&
+        message !== null &&
+        ((message as TranscriptAskMessage).role === "user" || (message as TranscriptAskMessage).role === "assistant") &&
+        typeof (message as TranscriptAskMessage).content === "string"
+      );
+    })
+    .slice(-8)
+    .map((message) => ({
+      role: message.role,
+      content: message.content.slice(0, 2_000)
+    }));
 }
 
 function normalizeHotwords(hotwords: unknown): string[] {

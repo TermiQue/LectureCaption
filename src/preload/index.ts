@@ -4,13 +4,23 @@ import type {
   AppSettings,
   CaptionSegment,
   CaptionWindowPayload,
+  FilePickResult,
+  FileTranscribeInput,
+  FileTranscribeProgress,
+  FileTranscribeResult,
   HistorySession,
+  HotwordSuggestionResult,
   RealtimeEvent,
   SaveSettingsInput,
+  TranscriptAnalysisDimension,
+  TranscriptAnalysisResult,
+  TranscriptAskMessage,
+  TranscriptAskResult,
   TranscriptMetadata,
   TranscriptRefineResult,
   TranscriptSummaryResult
 } from "../shared/types";
+import type { HotwordGroup, HotwordLibrary } from "../shared/hotword-library";
 
 const api = {
   settings: {
@@ -41,9 +51,48 @@ const api = {
     finish: (): Promise<void> => ipcRenderer.invoke("transcript:finish"),
     open: (filePath: string): Promise<void> => ipcRenderer.invoke("transcript:open", filePath),
     showInFolder: (filePath: string): Promise<void> => ipcRenderer.invoke("transcript:show-in-folder", filePath),
-    refine: (filePath: string): Promise<TranscriptRefineResult> => ipcRenderer.invoke("transcript:refine", filePath),
-    summarize: (filePath: string): Promise<TranscriptSummaryResult> =>
-      ipcRenderer.invoke("transcript:summarize", filePath)
+    refine: (filePath: string, useRemote: boolean): Promise<TranscriptRefineResult> =>
+      ipcRenderer.invoke("transcript:refine", filePath, useRemote),
+    summarize: (filePath: string, useRemote: boolean): Promise<TranscriptSummaryResult> =>
+      ipcRenderer.invoke("transcript:summarize", filePath, useRemote),
+    analyze: (filePath: string, dimension: TranscriptAnalysisDimension, useRemote: boolean): Promise<TranscriptAnalysisResult> =>
+      ipcRenderer.invoke("transcript:analyze", filePath, dimension, useRemote),
+    customAnalyze: (filePath: string, prompt: string, useRemote: boolean): Promise<TranscriptAnalysisResult> =>
+      ipcRenderer.invoke("transcript:custom-analyze", filePath, prompt, useRemote),
+    ask: (
+      filePath: string,
+      question: string,
+      history: TranscriptAskMessage[],
+      useRemote: boolean
+    ): Promise<TranscriptAskResult> => ipcRenderer.invoke("transcript:ask", filePath, question, history, useRemote)
+  },
+  file: {
+    pick: (): Promise<FilePickResult | null> => ipcRenderer.invoke("file:pick"),
+    transcribe: (input: FileTranscribeInput): Promise<FileTranscribeResult> => ipcRenderer.invoke("file:transcribe", input),
+    onProgress: (callback: (progress: FileTranscribeProgress) => void): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, payload: FileTranscribeProgress): void => {
+        callback(payload);
+      };
+      ipcRenderer.on("file:transcribe-progress", listener);
+      return () => {
+        ipcRenderer.removeListener("file:transcribe-progress", listener);
+      };
+    }
+  },
+  audio: {
+    saveLiveRecording: (transcriptFilePath: string, frames: ArrayBuffer[], sampleRate: number): Promise<string> =>
+      ipcRenderer.invoke("audio:save-live-recording", transcriptFilePath, frames, sampleRate),
+    open: (filePath: string): Promise<void> => ipcRenderer.invoke("audio:open", filePath),
+    showInFolder: (filePath: string): Promise<void> => ipcRenderer.invoke("audio:show-in-folder", filePath)
+  },
+  hotwords: {
+    listGroups: (): Promise<HotwordLibrary> => ipcRenderer.invoke("hotwords:list-groups"),
+    saveGroup: (group: Partial<HotwordGroup> & { id?: string; name: string; words: string[] }): Promise<HotwordLibrary> =>
+      ipcRenderer.invoke("hotwords:save-group", group),
+    deleteGroup: (id: string): Promise<HotwordLibrary> => ipcRenderer.invoke("hotwords:delete-group", id),
+    setActive: (ids: string[]): Promise<HotwordLibrary> => ipcRenderer.invoke("hotwords:set-active", ids),
+    suggest: (filePath: string, groupId: string, useRemote: boolean): Promise<HotwordSuggestionResult> =>
+      ipcRenderer.invoke("hotwords:suggest", filePath, groupId, useRemote)
   },
   logs: {
     openFolder: (): Promise<void> => ipcRenderer.invoke("logs:open-folder")
