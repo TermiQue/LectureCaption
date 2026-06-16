@@ -149,7 +149,18 @@ Mock 实现在 `src/main/fun-asr.ts` 的 `MockAsrSession`。
 
 ## 6. 字幕与文本流
 
-### 6.1 RealtimeEvent
+### 6.1 分段职责边界
+
+切换到 `fun-asr-realtime-2026-02-28` 这类流式模型后，分段逻辑不再由客户端按时间切片、VAD 阈值或字符串去重决定。当前实现按下面四层分工：
+
+- 音频发送层：Renderer 只负责小帧连续发送。当前每约 100ms 发送一帧 16kHz 单声道 Int16 PCM，不做客户端语音活动检测、不按句子切音频、不生成文本分段。
+- 识别模型层：云端 Fun-ASR 负责 VAD、句子结束判断、标点和 partial/final 产出。`sentence_end=false` 视为 partial，`sentence_end=true` 视为 final。
+- 字幕显示层：Renderer 根据 partial/final 更新显示。partial 更新主界面当前中间结果和悬浮字幕文本流；final 固化为一段文本，并清空当前 partial。
+- 记录保存层：Markdown 只按 final 结果做文本分段。partial 只用于实时显示，不写入记录文件。
+
+因此，当前系统的“文本分段边界”唯一来源是 Fun-ASR 返回的 final 事件，而不是客户端音频帧大小。
+
+### 6.2 RealtimeEvent
 
 Main Process 将 ASR 结果转换为统一事件：
 
@@ -162,7 +173,7 @@ Main Process 将 ASR 结果转换为统一事件：
 
 类型定义在 `src/shared/types.ts`。
 
-### 6.2 主界面文本列表
+### 6.3 主界面文本列表
 
 主界面维护两个状态：
 
@@ -180,7 +191,7 @@ final 事件会生成 `CaptionSegment`：
 }
 ```
 
-### 6.3 悬浮字幕文本流
+### 6.4 悬浮字幕文本流
 
 悬浮字幕窗口不接收固定行数组，而是接收统一 `text` 字幕流：
 
@@ -198,7 +209,7 @@ final 事件会生成 `CaptionSegment`：
 }
 ```
 
-### 6.4 悬浮字幕自适应排版
+### 6.5 悬浮字幕自适应排版
 
 悬浮字幕窗口由 `src/renderer/ui/CaptionOverlay.tsx` 实现：
 
