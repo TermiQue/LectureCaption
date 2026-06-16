@@ -168,6 +168,10 @@ button:disabled {
   line-height: 1.55;
 }
 
+.partial-segment {
+  opacity: 0.72;
+}
+
 .modal-backdrop {
   position: fixed;
   inset: 0;

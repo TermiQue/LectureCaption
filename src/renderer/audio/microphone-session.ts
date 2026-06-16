@@ -1,30 +1,29 @@
-import { AudioChunkPipeline, encodeWav } from "../../shared/audio";
-import type { AudioChunk, CaptionConfiguration } from "../../shared/types";
+import { floatToInt16, resampleLinear } from "../../shared/audio";
+import type { CaptionConfiguration } from "../../shared/types";
 
 export interface MicrophoneSessionHandlers {
-  onChunk: (chunk: AudioChunk, wavBytes: ArrayBuffer) => void | Promise<void>;
+  onFrame: (pcmBytes: ArrayBuffer) => void;
   onError: (error: Error) => void;
 }
 
 export class MicrophoneSession {
   private readonly configuration: CaptionConfiguration;
   private readonly handlers: MicrophoneSessionHandlers;
-  private readonly pipeline: AudioChunkPipeline;
   private stream: MediaStream | null = null;
   private audioContext: AudioContext | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private workletNode: AudioWorkletNode | null = null;
   private silentGain: GainNode | null = null;
+  private pendingSamples: number[] = [];
   private paused = false;
 
   constructor(configuration: CaptionConfiguration, handlers: MicrophoneSessionHandlers) {
     this.configuration = configuration;
     this.handlers = handlers;
-    this.pipeline = new AudioChunkPipeline(configuration);
   }
 
   async start(): Promise<void> {
-    this.pipeline.reset();
+    this.pendingSamples = [];
     try {
       this.stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -52,14 +51,10 @@ export class MicrophoneSession {
         return;
       }
 
-      const samples = new Float32Array(event.data);
-      const chunks = this.pipeline.append(samples, this.audioContext.sampleRate).filter((chunk) => chunk.hasSpeech);
-
-      for (const chunk of chunks) {
-        const wavBytes = encodeWav(chunk.samples, chunk.metadata.sampleRate);
-        Promise.resolve(this.handlers.onChunk(chunk, wavBytes)).catch((error: unknown) => {
-          this.handlers.onError(error instanceof Error ? error : new Error(String(error)));
-        });
+      try {
+        this.appendSamples(new Float32Array(event.data), this.audioContext.sampleRate);
+      } catch (error) {
+        this.handlers.onError(error instanceof Error ? error : new Error(String(error)));
       }
     };
 
@@ -87,6 +82,24 @@ export class MicrophoneSession {
     this.sourceNode = null;
     this.workletNode = null;
     this.silentGain = null;
-    this.pipeline.reset();
+    this.pendingSamples = [];
+  }
+
+  private appendSamples(samples: Float32Array, inputSampleRate: number): void {
+    const outputSampleRate = this.configuration.targetSampleRate;
+    const resampled = resampleLinear(samples, inputSampleRate, outputSampleRate);
+    for (const sample of resampled) {
+      this.pendingSamples.push(sample);
+    }
+
+    const frameSampleCount = Math.max(1, Math.floor(outputSampleRate / 10));
+    while (this.pendingSamples.length >= frameSampleCount) {
+      const frame = new Float32Array(this.pendingSamples.slice(0, frameSampleCount));
+      this.pendingSamples.splice(0, frameSampleCount);
+      const pcm = floatToInt16(frame);
+      const frameBuffer = new ArrayBuffer(pcm.byteLength);
+      new Uint8Array(frameBuffer).set(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
+      this.handlers.onFrame(frameBuffer);
+    }
   }
 }

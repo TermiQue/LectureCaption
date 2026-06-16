@@ -1,0 +1,338 @@
+import { randomUUID } from "node:crypto";
+import WebSocket, { type RawData } from "ws";
+import {
+  buildFinishTask,
+  buildRunTask,
+  classifySentence,
+  extractSentence,
+  getHeaderEvent,
+  getTaskFailure
+} from "../shared/fun-asr-protocol";
+import type { AsrSessionConfig, RealtimeEvent } from "../shared/types";
+
+const FUN_ASR_ENDPOINT = "wss://dashscope.aliyuncs.com/api-ws/v1/inference";
+const MOCK_RESPONSES = [
+  "今天我们主要介绍人工智能在教育中的应用。",
+  "首先来看第一个问题，什么是大模型。",
+  "大模型的核心特点是参数规模较大，并且能够处理复杂任务。"
+];
+
+export interface RealtimeAsrSession {
+  open(): Promise<void>;
+  pushAudio(frame: ArrayBuffer | Buffer): void;
+  finish(): Promise<void>;
+  abort(): void;
+}
+
+interface CreateAsrSessionOptions {
+  apiKey: string;
+  config: AsrSessionConfig;
+  emit: (event: RealtimeEvent) => void;
+}
+
+type SessionState = "connecting" | "starting" | "running" | "finishing" | "closed" | "failed";
+
+export function createAsrSession(options: CreateAsrSessionOptions): RealtimeAsrSession {
+  if (options.config.usesMockASR) {
+    return new MockAsrSession(options.config, options.emit);
+  }
+
+  if (!options.apiKey) {
+    throw new Error("请先在设置中填写阿里云 DashScope API Key");
+  }
+
+  return new FunAsrSession({
+    apiKey: options.apiKey,
+    config: options.config,
+    emit: options.emit
+  });
+}
+
+class FunAsrSession implements RealtimeAsrSession {
+  private readonly apiKey: string;
+  private readonly config: AsrSessionConfig;
+  private readonly emit: (event: RealtimeEvent) => void;
+  private readonly taskId = randomUUID();
+  private state: SessionState = "closed";
+  private ws: WebSocket | null = null;
+  private pendingFrames: Buffer[] = [];
+  private openPromise: Promise<void> | null = null;
+  private resolveOpen: (() => void) | null = null;
+  private rejectOpen: ((error: Error) => void) | null = null;
+  private finishPromise: Promise<void> | null = null;
+  private resolveFinish: (() => void) | null = null;
+  private rejectFinish: ((error: Error) => void) | null = null;
+
+  constructor(options: { apiKey: string; config: AsrSessionConfig; emit: (event: RealtimeEvent) => void }) {
+    this.apiKey = options.apiKey;
+    this.config = options.config;
+    this.emit = options.emit;
+  }
+
+  open(): Promise<void> {
+    if (this.openPromise) {
+      return this.openPromise;
+    }
+
+    this.state = "connecting";
+    this.openPromise = new Promise((resolve, reject) => {
+      this.resolveOpen = resolve;
+      this.rejectOpen = reject;
+    });
+
+    this.ws = new WebSocket(FUN_ASR_ENDPOINT, {
+      headers: {
+        Authorization: `Bearer ${this.apiKey}`
+      }
+    });
+
+    this.ws.on("open", () => {
+      this.state = "starting";
+      this.sendJson(buildRunTask(this.taskId, this.config));
+    });
+    this.ws.on("message", (data) => this.handleMessage(data));
+    this.ws.on("error", (error) => this.fail("websocket-error", error.message));
+    this.ws.on("close", () => this.handleClose());
+    this.ws.on("unexpected-response", (_request, response) => {
+      this.fail(
+        `http-${response.statusCode ?? "unknown"}`,
+        `阿里云 Fun-ASR 握手失败：HTTP ${response.statusCode ?? "unknown"} ${response.statusMessage ?? ""}`.trim()
+      );
+    });
+
+    return this.openPromise;
+  }
+
+  pushAudio(frame: ArrayBuffer | Buffer): void {
+    if (this.state === "closed" || this.state === "failed" || this.state === "finishing") {
+      return;
+    }
+
+    const buffer = Buffer.isBuffer(frame) ? frame : Buffer.from(frame);
+    if (this.state !== "running") {
+      this.pendingFrames.push(buffer);
+      return;
+    }
+
+    this.sendAudio(buffer);
+  }
+
+  finish(): Promise<void> {
+    if (this.state === "closed" || this.state === "failed") {
+      return Promise.resolve();
+    }
+
+    if (this.finishPromise) {
+      return this.finishPromise;
+    }
+
+    this.finishPromise = new Promise((resolve, reject) => {
+      this.resolveFinish = resolve;
+      this.rejectFinish = reject;
+    });
+
+    if (this.state === "running") {
+      this.state = "finishing";
+      this.sendJson(buildFinishTask(this.taskId));
+    }
+
+    return this.finishPromise;
+  }
+
+  abort(): void {
+    this.state = "closed";
+    this.pendingFrames = [];
+    this.ws?.terminate();
+    this.resolveOpen?.();
+    this.resolveFinish?.();
+  }
+
+  private handleMessage(data: RawData): void {
+    const messageText = rawDataToString(data);
+    let message: unknown;
+    try {
+      message = JSON.parse(messageText);
+    } catch {
+      this.emit({ kind: "error", message: `阿里云 Fun-ASR 返回了非 JSON 消息：${messageText.slice(0, 120)}` });
+      return;
+    }
+
+    const failure = getTaskFailure(message);
+    if (failure) {
+      this.fail(failure.code, failure.message);
+      return;
+    }
+
+    const eventName = getHeaderEvent(message);
+    if (eventName === "task-started") {
+      this.state = "running";
+      this.emit({ kind: "started" });
+      this.resolveOpen?.();
+      this.resolveOpen = null;
+      this.rejectOpen = null;
+      this.flushPendingFrames();
+      return;
+    }
+
+    if (eventName === "result-generated") {
+      const event = classifySentence(extractSentence(message));
+      if (event) {
+        this.emit(event);
+      }
+      return;
+    }
+
+    if (eventName === "task-finished") {
+      this.state = "closed";
+      this.pendingFrames = [];
+      this.emit({ kind: "finished" });
+      this.resolveOpen?.();
+      this.resolveFinish?.();
+      this.ws?.close();
+    }
+  }
+
+  private handleClose(): void {
+    if (this.state === "closed" || this.state === "failed") {
+      return;
+    }
+
+    this.fail("connection-closed", "阿里云 Fun-ASR 连接已关闭");
+  }
+
+  private flushPendingFrames(): void {
+    const frames = this.pendingFrames;
+    this.pendingFrames = [];
+
+    for (const frame of frames) {
+      this.sendAudio(frame);
+    }
+  }
+
+  private sendAudio(frame: Buffer): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      this.pendingFrames.push(frame);
+      return;
+    }
+
+    this.ws.send(frame, { binary: true });
+  }
+
+  private sendJson(payload: Record<string, unknown>): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+
+    this.ws.send(JSON.stringify(payload));
+  }
+
+  private fail(code: string, message: string): void {
+    if (this.state === "failed") {
+      return;
+    }
+
+    this.state = "failed";
+    this.pendingFrames = [];
+    const error = new Error(message);
+    this.emit({ kind: "failed", code, message });
+    this.rejectOpen?.(error);
+    this.rejectFinish?.(error);
+    this.ws?.terminate();
+  }
+}
+
+class MockAsrSession implements RealtimeAsrSession {
+  private readonly config: AsrSessionConfig;
+  private readonly emit: (event: RealtimeEvent) => void;
+  private sentenceIndex = 0;
+  private sentenceStartSample = 0;
+  private sampleCursor = 0;
+  private lastPartialSample = 0;
+  private partialStep = 0;
+  private isOpen = false;
+
+  constructor(config: AsrSessionConfig, emit: (event: RealtimeEvent) => void) {
+    this.config = config;
+    this.emit = emit;
+  }
+
+  async open(): Promise<void> {
+    this.isOpen = true;
+    this.emit({ kind: "started" });
+  }
+
+  pushAudio(frame: ArrayBuffer | Buffer): void {
+    if (!this.isOpen) {
+      return;
+    }
+
+    this.sampleCursor += Math.floor(frame.byteLength / 2);
+    const sampleRate = this.config.sampleRate;
+
+    if (this.sampleCursor - this.lastPartialSample >= sampleRate * 0.45) {
+      this.lastPartialSample = this.sampleCursor;
+      this.partialStep += 1;
+      const text = MOCK_RESPONSES[this.sentenceIndex % MOCK_RESPONSES.length];
+      const partialLength = Math.min(text.length, 4 + this.partialStep * 4);
+      this.emit({
+        kind: "partial",
+        sentenceId: this.sentenceIndex + 1,
+        text: text.slice(0, partialLength),
+        beginTimeMs: Math.round((this.sentenceStartSample / sampleRate) * 1000)
+      });
+    }
+
+    if (this.sampleCursor - this.sentenceStartSample >= sampleRate * 2) {
+      this.emitFinal();
+    }
+  }
+
+  async finish(): Promise<void> {
+    if (!this.isOpen) {
+      return;
+    }
+
+    if (this.sampleCursor - this.sentenceStartSample > this.config.sampleRate * 0.2) {
+      this.emitFinal();
+    }
+    this.isOpen = false;
+    this.emit({ kind: "finished" });
+  }
+
+  abort(): void {
+    this.isOpen = false;
+  }
+
+  private emitFinal(): void {
+    const sampleRate = this.config.sampleRate;
+    const text = MOCK_RESPONSES[this.sentenceIndex % MOCK_RESPONSES.length];
+    this.emit({
+      kind: "final",
+      sentenceId: this.sentenceIndex + 1,
+      text,
+      beginTimeMs: Math.round((this.sentenceStartSample / sampleRate) * 1000),
+      endTimeMs: Math.round((this.sampleCursor / sampleRate) * 1000)
+    });
+
+    this.sentenceIndex += 1;
+    this.sentenceStartSample = this.sampleCursor;
+    this.lastPartialSample = this.sampleCursor;
+    this.partialStep = 0;
+  }
+}
+
+function rawDataToString(data: RawData): string {
+  if (typeof data === "string") {
+    return data;
+  }
+
+  if (Buffer.isBuffer(data)) {
+    return data.toString("utf8");
+  }
+
+  if (Array.isArray(data)) {
+    return Buffer.concat(data).toString("utf8");
+  }
+
+  return Buffer.from(data).toString("utf8");
+}

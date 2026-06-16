@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { DEFAULT_SETTINGS, type AppSettings, type SaveSettingsInput } from "../shared/types";
 
 interface SettingsFile {
-  selectedModel?: AppSettings["selectedModel"];
+  selectedModel?: string;
   usesMockASR?: boolean;
   configuration?: Partial<AppSettings["configuration"]>;
   encryptedApiKey?: string;
@@ -16,7 +16,7 @@ export async function loadSettings(): Promise<AppSettings> {
   const file = await readSettingsFile();
 
   return {
-    selectedModel: file.selectedModel ?? DEFAULT_SETTINGS.selectedModel,
+    selectedModel: file.selectedModel === DEFAULT_SETTINGS.selectedModel ? file.selectedModel : DEFAULT_SETTINGS.selectedModel,
     usesMockASR: file.usesMockASR ?? DEFAULT_SETTINGS.usesMockASR,
     configuration: {
       ...DEFAULT_SETTINGS.configuration,

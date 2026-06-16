@@ -1,12 +1,13 @@
 import { app, BrowserWindow, ipcMain, screen, type BrowserWindow as BrowserWindowType } from "electron";
 import { join } from "node:path";
-import { loadSettings, saveSettings } from "./settings-store";
-import { transcribe } from "./asr";
+import { createAsrSession, type RealtimeAsrSession } from "./fun-asr";
+import { loadAPIKey, loadSettings, saveSettings } from "./settings-store";
 import { appendTranscript, finishTranscript, startTranscript } from "./transcript";
-import type { CaptionWindowPayload, SaveSettingsInput, TranscriptMetadata, TranscriptionRequest } from "../shared/types";
+import type { AsrSessionConfig, CaptionWindowPayload, SaveSettingsInput, TranscriptMetadata } from "../shared/types";
 
 let mainWindow: BrowserWindowType | null = null;
 let captionWindow: BrowserWindowType | null = null;
+let asrSession: RealtimeAsrSession | null = null;
 
 function createMainWindow(): void {
   mainWindow = new BrowserWindow({
@@ -82,7 +83,32 @@ function updateCaptionWindow(payload: CaptionWindowPayload): void {
 function registerIpc(): void {
   ipcMain.handle("settings:load", () => loadSettings());
   ipcMain.handle("settings:save", (_event, input: SaveSettingsInput) => saveSettings(input));
-  ipcMain.handle("asr:transcribe", (_event, request: TranscriptionRequest) => transcribe(request));
+  ipcMain.handle("asr:start", async (_event, config: AsrSessionConfig) => {
+    asrSession?.abort();
+    asrSession = createAsrSession({
+      apiKey: config.usesMockASR ? "" : await loadAPIKey(),
+      config,
+      emit: (event) => {
+        mainWindow?.webContents.send("asr:event", event);
+      }
+    });
+    await asrSession.open();
+  });
+  ipcMain.on("asr:audio", (_event, frame: unknown) => {
+    const audioFrame = toBuffer(frame);
+    if (audioFrame) {
+      asrSession?.pushAudio(audioFrame);
+    }
+  });
+  ipcMain.handle("asr:finish", async () => {
+    const session = asrSession;
+    asrSession = null;
+    await session?.finish();
+  });
+  ipcMain.handle("asr:abort", () => {
+    asrSession?.abort();
+    asrSession = null;
+  });
   ipcMain.handle("transcript:start", (_event, metadata: TranscriptMetadata) => startTranscript(metadata));
   ipcMain.handle("transcript:append", (_event, filePath: string, segment) => appendTranscript(filePath, segment));
   ipcMain.handle("transcript:finish", () => finishTranscript());
@@ -105,7 +131,26 @@ app.whenReady().then(() => {
 });
 
 app.on("window-all-closed", () => {
+  asrSession?.abort();
+  asrSession = null;
+
   if (process.platform !== "darwin") {
     app.quit();
   }
 });
+
+function toBuffer(frame: unknown): Buffer | null {
+  if (Buffer.isBuffer(frame)) {
+    return frame;
+  }
+
+  if (frame instanceof ArrayBuffer) {
+    return Buffer.from(frame);
+  }
+
+  if (ArrayBuffer.isView(frame)) {
+    return Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength);
+  }
+
+  return null;
+}

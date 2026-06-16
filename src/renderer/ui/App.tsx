@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MicrophoneSession } from "../audio/microphone-session";
-import { segmentFromResult } from "../../shared/text";
 import {
   DEFAULT_SETTINGS,
   formatTimestamp,
   modelDisplayName,
   type AppSettings,
   type CaptionSegment,
-  type CaptionSessionState
+  type CaptionSessionState,
+  type RealtimeEvent
 } from "../../shared/types";
 import { SettingsDialog } from "./SettingsDialog";
 
@@ -15,6 +15,7 @@ export function App() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [state, setState] = useState<CaptionSessionState>("idle");
   const [segments, setSegments] = useState<CaptionSegment[]>([]);
+  const [currentPartial, setCurrentPartial] = useState<string | null>(null);
   const [recordPath, setRecordPath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -22,13 +23,17 @@ export function App() {
   const stateRef = useRef<CaptionSessionState>("idle");
   const segmentsRef = useRef<CaptionSegment[]>([]);
   const recordPathRef = useRef<string | null>(null);
-  const runIdRef = useRef(0);
+  const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
 
   useEffect(() => {
     void window.lectureCaption.settings.load().then(setSettings).catch((reason: unknown) => {
       setError(toErrorMessage(reason));
     });
   }, []);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
 
   useEffect(() => {
     stateRef.current = state;
@@ -43,8 +48,8 @@ export function App() {
   }, [recordPath]);
 
   const recentCaptionLines = useMemo(
-    () => segments.slice(-settings.configuration.maxCaptionLines).map((segment) => segment.cleanedText),
-    [segments, settings.configuration.maxCaptionLines]
+    () => buildCaptionLines(segments, currentPartial, settings.configuration.maxCaptionLines),
+    [currentPartial, segments, settings.configuration.maxCaptionLines]
   );
 
   const updateCaptionWindow = useCallback(
@@ -67,25 +72,84 @@ export function App() {
     setError(message);
     setState("failed");
     stateRef.current = "failed";
+    setCurrentPartial(null);
     void sessionRef.current?.stop();
     sessionRef.current = null;
+    void window.lectureCaption.asr.abort();
     void window.lectureCaption.captionWindow.hide();
   }, []);
 
+  const handleRealtimeEvent = useCallback(
+    (event: RealtimeEvent) => {
+      if (stateRef.current === "idle" && event.kind !== "started") {
+        return;
+      }
+
+      if (event.kind === "started") {
+        setError(null);
+        return;
+      }
+
+      if (event.kind === "partial") {
+        const nextPartial = event.text;
+        setCurrentPartial(nextPartial);
+        const lines = buildCaptionLines(
+          segmentsRef.current,
+          nextPartial,
+          settingsRef.current.configuration.maxCaptionLines
+        );
+        void window.lectureCaption.captionWindow.update({ lines, state: stateRef.current });
+        return;
+      }
+
+      if (event.kind === "final") {
+        const segment: CaptionSegment = {
+          id: `${event.sentenceId}-${event.beginTimeMs}-${event.endTimeMs}`,
+          startTime: event.beginTimeMs / 1000,
+          endTime: event.endTimeMs / 1000,
+          text: event.text
+        };
+        const nextSegments = [...segmentsRef.current, segment];
+        segmentsRef.current = nextSegments;
+        setSegments(nextSegments);
+        setCurrentPartial(null);
+
+        if (recordPathRef.current) {
+          void window.lectureCaption.transcript.append(recordPathRef.current, segment).catch(fail);
+        }
+
+        const lines = buildCaptionLines(nextSegments, null, settingsRef.current.configuration.maxCaptionLines);
+        void window.lectureCaption.captionWindow.update({ lines, state: stateRef.current });
+        return;
+      }
+
+      if (event.kind === "failed") {
+        fail(new Error(`${event.code}: ${event.message}`));
+        return;
+      }
+
+      if (event.kind === "error") {
+        fail(new Error(event.message));
+      }
+    },
+    [fail]
+  );
+
+  useEffect(() => window.lectureCaption.asr.onEvent(handleRealtimeEvent), [handleRealtimeEvent]);
+
   const start = useCallback(async () => {
-    if (stateRef.current === "running") {
+    if (stateRef.current !== "idle" && stateRef.current !== "failed") {
       return;
     }
 
     if (!settings.usesMockASR && !settings.hasApiKey) {
-      fail(new Error("请先在设置中保存 SiliconFlow API Key"));
+      fail(new Error("请先在设置中保存阿里云 DashScope API Key"));
       return;
     }
 
-    const runId = runIdRef.current + 1;
-    runIdRef.current = runId;
     setSegments([]);
     segmentsRef.current = [];
+    setCurrentPartial(null);
     setError(null);
     setState("running");
     stateRef.current = "running";
@@ -100,40 +164,19 @@ export function App() {
       setRecordPath(path);
       recordPathRef.current = path;
 
+      await window.lectureCaption.asr.start({
+        model: settings.selectedModel,
+        usesMockASR: settings.usesMockASR,
+        maxSentenceSilence: settings.configuration.maxSentenceSilence,
+        languageHint: settings.configuration.languageHint,
+        sampleRate: settings.configuration.targetSampleRate
+      });
+
       const microphoneSession = new MicrophoneSession(settings.configuration, {
-        onChunk: async (chunk, wavBytes) => {
-          if (runIdRef.current !== runId || stateRef.current !== "running") {
-            return;
+        onFrame: (frame) => {
+          if (stateRef.current === "running") {
+            window.lectureCaption.asr.pushAudio(frame);
           }
-
-          const result = await window.lectureCaption.asr.transcribe({
-            audioBytes: wavBytes,
-            metadata: chunk.metadata,
-            model: settings.selectedModel,
-            usesMockASR: settings.usesMockASR
-          });
-
-          if (runIdRef.current !== runId || stateRef.current !== "running") {
-            return;
-          }
-
-          const segment = segmentFromResult(result, segmentsRef.current.at(-1));
-          if (!segment) {
-            return;
-          }
-
-          const nextSegments = [...segmentsRef.current, segment];
-          segmentsRef.current = nextSegments;
-          setSegments(nextSegments);
-
-          if (recordPathRef.current) {
-            await window.lectureCaption.transcript.append(recordPathRef.current, segment);
-          }
-
-          const lines = nextSegments
-            .slice(-settings.configuration.maxCaptionLines)
-            .map((captionSegment) => captionSegment.cleanedText);
-          void window.lectureCaption.captionWindow.update({ lines, state: "running" });
         },
         onError: fail
       });
@@ -168,15 +211,16 @@ export function App() {
       return;
     }
 
-    runIdRef.current += 1;
     setState("stopping");
     stateRef.current = "stopping";
 
     await sessionRef.current?.stop();
     sessionRef.current = null;
+    await withTimeout(window.lectureCaption.asr.finish(), 3_000);
     await window.lectureCaption.transcript.finish();
     await window.lectureCaption.captionWindow.hide();
 
+    setCurrentPartial(null);
     setState("idle");
     stateRef.current = "idle";
   }, []);
@@ -190,7 +234,7 @@ export function App() {
       <section className="toolbar">
         <div>
           <h1>LectureCaption</h1>
-          <p>实时麦克风字幕 · 云端 ASR · Markdown 记录</p>
+          <p>实时麦克风字幕 · Fun-ASR 流式识别 · Markdown 记录</p>
         </div>
         <button className="secondary-button" type="button" onClick={() => setIsSettingsOpen(true)}>
           设置
@@ -198,7 +242,7 @@ export function App() {
       </section>
 
       <section className="controls">
-        <button className="primary-button" type="button" onClick={() => void start()} disabled={state === "running"}>
+        <button className="primary-button" type="button" onClick={() => void start()} disabled={state !== "idle" && state !== "failed"}>
           开始
         </button>
         <button className="secondary-button" type="button" onClick={pauseOrResume} disabled={state === "idle" || state === "stopping"}>
@@ -219,16 +263,22 @@ export function App() {
       </section>
 
       <section className="transcript-panel">
-        {segments.length === 0 ? (
+        {segments.length === 0 && !currentPartial ? (
           <div className="empty-state">等待识别内容</div>
         ) : (
           <div className="segment-list">
             {segments.map((segment) => (
               <article className="segment" key={segment.id}>
                 <time>{formatTimestamp(segment.startTime)}</time>
-                <p>{segment.cleanedText}</p>
+                <p>{segment.text}</p>
               </article>
             ))}
+            {currentPartial ? (
+              <article className="segment partial-segment">
+                <time>识别中</time>
+                <p>{currentPartial}</p>
+              </article>
+            ) : null}
           </div>
         )}
       </section>
@@ -244,6 +294,19 @@ export function App() {
   );
 }
 
+function buildCaptionLines(
+  segments: CaptionSegment[],
+  currentPartial: string | null,
+  maxCaptionLines: number
+): string[] {
+  const lines = segments.map((segment) => segment.text);
+  if (currentPartial) {
+    lines.push(currentPartial);
+  }
+
+  return lines.slice(-maxCaptionLines);
+}
+
 function stateLabel(state: CaptionSessionState): string {
   switch (state) {
     case "idle":
@@ -256,6 +319,22 @@ function stateLabel(state: CaptionSessionState): string {
       return "正在保存";
     case "failed":
       return "发生错误";
+  }
+}
+
+async function withTimeout<T>(promise: Promise<T>, milliseconds: number): Promise<T | void> {
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<void>((resolve) => {
+        timeoutId = setTimeout(resolve, milliseconds);
+      })
+    ]);
+  } finally {
+    if (timeoutId) {
+      clearTimeout(timeoutId);
+    }
   }
 }
 

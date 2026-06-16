@@ -8,15 +8,15 @@ interface SettingsDialogProps {
   onSaved: (settings: AppSettings) => void;
 }
 
-const MODELS: ASRModel[] = ["FunAudioLLM/SenseVoiceSmall", "TeleAI/TeleSpeechASR"];
+const MODELS: ASRModel[] = ["fun-asr-realtime-2026-02-28"];
 
 export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogProps) {
   const [selectedModel, setSelectedModel] = useState(settings.selectedModel);
   const [usesMockASR, setUsesMockASR] = useState(settings.usesMockASR);
   const [apiKey, setApiKey] = useState("");
   const [clearApiKey, setClearApiKey] = useState(false);
-  const [chunkDuration, setChunkDuration] = useState(settings.configuration.chunkDuration);
-  const [overlapDuration, setOverlapDuration] = useState(settings.configuration.overlapDuration);
+  const [maxSentenceSilence, setMaxSentenceSilence] = useState(settings.configuration.maxSentenceSilence);
+  const [languageHint, setLanguageHint] = useState(settings.configuration.languageHint);
   const [error, setError] = useState<string | null>(null);
 
   const save = async (): Promise<void> => {
@@ -28,8 +28,8 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
         apiKey,
         configuration: {
           ...settings.configuration,
-          chunkDuration,
-          overlapDuration
+          maxSentenceSilence,
+          languageHint
         }
       });
       onSaved(nextSettings);
@@ -66,7 +66,7 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
         </label>
 
         <label className="field">
-          <span>SiliconFlow API Key</span>
+          <span>阿里云 DashScope API Key</span>
           <input
             type="password"
             value={apiKey}
@@ -81,26 +81,23 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
         </label>
 
         <label className="field">
-          <span>切片长度：{chunkDuration.toFixed(1)} 秒</span>
-          <input
-            type="range"
-            min="1.5"
-            max="6"
-            step="0.5"
-            value={chunkDuration}
-            onChange={(event) => setChunkDuration(Number(event.target.value))}
-          />
+          <span>语言提示</span>
+          <select value={languageHint} onChange={(event) => setLanguageHint(event.target.value)}>
+            <option value="zh">中文</option>
+            <option value="en">英文</option>
+            <option value="ja">日文</option>
+          </select>
         </label>
 
         <label className="field">
-          <span>重叠窗口：{overlapDuration.toFixed(1)} 秒</span>
+          <span>句末静音阈值：{maxSentenceSilence} ms</span>
           <input
             type="range"
-            min="0"
-            max="1.5"
-            step="0.1"
-            value={overlapDuration}
-            onChange={(event) => setOverlapDuration(Number(event.target.value))}
+            min="300"
+            max="2000"
+            step="100"
+            value={maxSentenceSilence}
+            onChange={(event) => setMaxSentenceSilence(Number(event.target.value))}
           />
         </label>
 

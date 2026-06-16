@@ -1,44 +1,27 @@
 export type CaptionSessionState = "idle" | "running" | "paused" | "stopping" | "failed";
 
-export type ASRModel = "FunAudioLLM/SenseVoiceSmall" | "TeleAI/TeleSpeechASR";
+export type ASRModel = "fun-asr-realtime-2026-02-28";
 
 export interface CaptionConfiguration {
-  chunkDuration: number;
-  overlapDuration: number;
   targetSampleRate: number;
-  vadThreshold: number;
   maxCaptionLines: number;
+  maxSentenceSilence: number;
+  languageHint: string;
 }
 
-export interface AudioChunkMetadata {
-  index: number;
-  startTime: number;
-  endTime: number;
+export interface AsrSessionConfig {
+  model: ASRModel;
+  usesMockASR: boolean;
+  maxSentenceSilence: number;
+  languageHint: string;
   sampleRate: number;
-  overlapDuration: number;
-}
-
-export interface AudioChunk {
-  metadata: AudioChunkMetadata;
-  samples: Float32Array;
-  hasSpeech: boolean;
-}
-
-export interface ASRResult {
-  text: string;
-  model: string;
-  startTime: number;
-  endTime: number;
-  rawResponse?: string;
 }
 
 export interface CaptionSegment {
   id: string;
   startTime: number;
   endTime: number;
-  rawText: string;
-  cleanedText: string;
-  model: string;
+  text: string;
 }
 
 export interface AppSettings {
@@ -56,13 +39,6 @@ export interface SaveSettingsInput {
   clearApiKey?: boolean;
 }
 
-export interface TranscriptionRequest {
-  audioBytes: ArrayBuffer;
-  metadata: AudioChunkMetadata;
-  model: ASRModel;
-  usesMockASR: boolean;
-}
-
 export interface TranscriptMetadata {
   startedAt: string;
   model: ASRModel;
@@ -75,16 +51,23 @@ export interface CaptionWindowPayload {
   state: CaptionSessionState;
 }
 
+export type RealtimeEvent =
+  | { kind: "started" }
+  | { kind: "partial"; sentenceId: number; text: string; beginTimeMs: number }
+  | { kind: "final"; sentenceId: number; text: string; beginTimeMs: number; endTimeMs: number }
+  | { kind: "finished" }
+  | { kind: "failed"; code: string; message: string }
+  | { kind: "error"; message: string };
+
 export const DEFAULT_CONFIGURATION: CaptionConfiguration = {
-  chunkDuration: 3,
-  overlapDuration: 0.5,
   targetSampleRate: 16_000,
-  vadThreshold: 0.012,
-  maxCaptionLines: 2
+  maxCaptionLines: 2,
+  maxSentenceSilence: 700,
+  languageHint: "zh"
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  selectedModel: "FunAudioLLM/SenseVoiceSmall",
+  selectedModel: "fun-asr-realtime-2026-02-28",
   usesMockASR: true,
   configuration: DEFAULT_CONFIGURATION,
   hasApiKey: false
@@ -92,10 +75,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 export function modelDisplayName(model: ASRModel): string {
   switch (model) {
-    case "FunAudioLLM/SenseVoiceSmall":
-      return "SenseVoiceSmall";
-    case "TeleAI/TeleSpeechASR":
-      return "TeleSpeechASR";
+    case "fun-asr-realtime-2026-02-28":
+      return "Fun-ASR Realtime";
   }
 }
 

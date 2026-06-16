@@ -19,9 +19,9 @@ export async function startTranscript(metadata: TranscriptMetadata): Promise<str
 - 时间：${formatDateForDisplay(startedAt)}
 - 识别模型：${metadata.model}
 - 音频来源：${metadata.audioSource}
-- 切片长度：${metadata.configuration.chunkDuration.toFixed(1)} 秒
-- 重叠窗口：${metadata.configuration.overlapDuration.toFixed(1)} 秒
 - 目标采样率：${Math.round(metadata.configuration.targetSampleRate)} Hz
+- 句末静音阈值：${metadata.configuration.maxSentenceSilence} ms
+- 语言提示：${metadata.configuration.languageHint}
 
 ## 实时转写
 
@@ -32,7 +32,7 @@ export async function startTranscript(metadata: TranscriptMetadata): Promise<str
 }
 
 export async function appendTranscript(filePath: string, segment: CaptionSegment): Promise<void> {
-  await appendFile(filePath, `[${formatTimestamp(segment.startTime)}] ${segment.cleanedText}\n`, "utf8");
+  await appendFile(filePath, `[${formatTimestamp(segment.startTime)}] ${segment.text}\n`, "utf8");
 }
 
 export async function finishTranscript(): Promise<void> {

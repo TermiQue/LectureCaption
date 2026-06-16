@@ -1,12 +1,12 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
+  AsrSessionConfig,
   AppSettings,
   CaptionSegment,
   CaptionWindowPayload,
+  RealtimeEvent,
   SaveSettingsInput,
-  TranscriptMetadata,
-  TranscriptionRequest,
-  ASRResult
+  TranscriptMetadata
 } from "../shared/types";
 
 const api = {
@@ -15,7 +15,21 @@ const api = {
     save: (input: SaveSettingsInput): Promise<AppSettings> => ipcRenderer.invoke("settings:save", input)
   },
   asr: {
-    transcribe: (request: TranscriptionRequest): Promise<ASRResult> => ipcRenderer.invoke("asr:transcribe", request)
+    start: (config: AsrSessionConfig): Promise<void> => ipcRenderer.invoke("asr:start", config),
+    pushAudio: (pcm: ArrayBuffer): void => {
+      ipcRenderer.send("asr:audio", pcm);
+    },
+    finish: (): Promise<void> => ipcRenderer.invoke("asr:finish"),
+    abort: (): Promise<void> => ipcRenderer.invoke("asr:abort"),
+    onEvent: (callback: (event: RealtimeEvent) => void): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, payload: RealtimeEvent): void => {
+        callback(payload);
+      };
+      ipcRenderer.on("asr:event", listener);
+      return () => {
+        ipcRenderer.removeListener("asr:event", listener);
+      };
+    }
   },
   transcript: {
     start: (metadata: TranscriptMetadata): Promise<string> => ipcRenderer.invoke("transcript:start", metadata),
