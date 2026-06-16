@@ -48,6 +48,7 @@ export function App() {
   const shouldAutoScrollTranscriptRef = useRef(true);
   const startGenerationRef = useRef(0);
   const asrSessionIdRef = useRef<string | null>(null);
+  const retiredAsrSessionIdsRef = useRef(new Set<string>());
   const pauseAutoFinishTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const asrClosedForPauseRef = useRef(false);
   const pendingAppendPromisesRef = useRef(new Set<Promise<void>>());
@@ -140,6 +141,7 @@ export function App() {
     startGenerationRef.current += 1;
     clearPauseAutoFinishTimer(pauseAutoFinishTimerRef);
     asrClosedForPauseRef.current = false;
+    retireAsrSessionId(asrSessionIdRef, retiredAsrSessionIdsRef);
     const message = appErrorFromUnknown(reason).message;
     setError(message);
     setState("failed");
@@ -154,7 +156,15 @@ export function App() {
 
   const handleRealtimeEvent = useCallback(
     (event: RealtimeEvent) => {
+      if (event.sessionId && retiredAsrSessionIdsRef.current.has(event.sessionId)) {
+        return;
+      }
+
       if (event.sessionId && asrSessionIdRef.current && event.sessionId !== asrSessionIdRef.current) {
+        return;
+      }
+
+      if (event.sessionId && !asrSessionIdRef.current && event.kind !== "started") {
         return;
       }
 
@@ -175,15 +185,11 @@ export function App() {
         setError(null);
         setState("running");
         stateRef.current = "running";
-        updateCaptionWindow(captionStreamText, "running");
         return;
       }
 
       if (event.kind === "partial") {
-        const nextPartial = event.text;
-        setCurrentPartial(nextPartial);
-        const text = buildCaptionStreamText(segmentsRef.current, nextPartial);
-        void window.lectureCaption.captionWindow.update({ text, state: stateRef.current, settings: settings.captionWindow });
+        setCurrentPartial(event.text);
         return;
       }
 
@@ -206,9 +212,6 @@ export function App() {
             pendingAppendPromisesRef.current.delete(appendPromise);
           });
         }
-
-        const text = buildCaptionStreamText(nextSegments, null);
-        void window.lectureCaption.captionWindow.update({ text, state: stateRef.current, settings: settings.captionWindow });
         return;
       }
 
@@ -221,7 +224,7 @@ export function App() {
         fail(event.code ? normalizeAsrError(event.code, event.message) : new Error(event.message));
       }
     },
-    [captionStreamText, fail, settings.captionWindow, updateCaptionWindow]
+    [fail]
   );
 
   useEffect(() => window.lectureCaption.asr.onEvent(handleRealtimeEvent), [handleRealtimeEvent]);
@@ -241,6 +244,7 @@ export function App() {
       }
 
       asrSessionIdRef.current = sessionId;
+      retiredAsrSessionIdsRef.current.delete(sessionId);
       const microphoneSession = new MicrophoneSession(settings.configuration, settings.audioInputDeviceId, {
         onFrame: (frame) => {
           if (stateRef.current === "running" || stateRef.current === "paused") {
@@ -284,7 +288,7 @@ export function App() {
     startGenerationRef.current = generation;
     clearPauseAutoFinishTimer(pauseAutoFinishTimerRef);
     asrClosedForPauseRef.current = false;
-    asrSessionIdRef.current = null;
+    retireAsrSessionId(asrSessionIdRef, retiredAsrSessionIdsRef);
 
     setSegments([]);
     segmentsRef.current = [];
@@ -346,7 +350,7 @@ export function App() {
           sessionRef.current = null;
           await window.lectureCaption.asr.finish();
           asrClosedForPauseRef.current = true;
-          asrSessionIdRef.current = null;
+          retireAsrSessionId(asrSessionIdRef, retiredAsrSessionIdsRef);
           setInputLevel(0);
           updateCaptionWindow(captionStreamText, "paused");
         })().catch(fail);
@@ -379,7 +383,6 @@ export function App() {
     startGenerationRef.current += 1;
     clearPauseAutoFinishTimer(pauseAutoFinishTimerRef);
     asrClosedForPauseRef.current = false;
-    asrSessionIdRef.current = null;
     setState("stopping");
     stateRef.current = "stopping";
 
@@ -387,6 +390,7 @@ export function App() {
       await sessionRef.current?.stop();
       sessionRef.current = null;
       await withTimeout(window.lectureCaption.asr.finish(), 4_000);
+      retireAsrSessionId(asrSessionIdRef, retiredAsrSessionIdsRef);
       await waitForPendingAppends(pendingAppendPromisesRef);
       if (settings.preserveLiveAudio && recordPathRef.current && liveAudioFramesRef.current.length > 0) {
         await window.lectureCaption.audio.saveLiveRecording(
@@ -862,6 +866,26 @@ function clearPauseAutoFinishTimer(timerRef: { current: ReturnType<typeof setTim
   if (timerRef.current) {
     clearTimeout(timerRef.current);
     timerRef.current = null;
+  }
+}
+
+function retireAsrSessionId(
+  sessionIdRef: { current: string | null },
+  retiredSessionIdsRef: { current: Set<string> }
+): void {
+  const sessionId = sessionIdRef.current;
+  if (!sessionId) {
+    return;
+  }
+
+  retiredSessionIdsRef.current.add(sessionId);
+  sessionIdRef.current = null;
+  while (retiredSessionIdsRef.current.size > 16) {
+    const oldest = retiredSessionIdsRef.current.values().next().value;
+    if (!oldest) {
+      break;
+    }
+    retiredSessionIdsRef.current.delete(oldest);
   }
 }
 

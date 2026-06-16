@@ -69,6 +69,7 @@ const api = {
   file: {
     pick: (): Promise<FilePickResult | null> => ipcRenderer.invoke("file:pick"),
     transcribe: (input: FileTranscribeInput): Promise<FileTranscribeResult> => ipcRenderer.invoke("file:transcribe", input),
+    cancelTranscribe: (): Promise<void> => ipcRenderer.invoke("file:cancel-transcribe"),
     onProgress: (callback: (progress: FileTranscribeProgress) => void): (() => void) => {
       const listener = (_event: Electron.IpcRendererEvent, payload: FileTranscribeProgress): void => {
         callback(payload);

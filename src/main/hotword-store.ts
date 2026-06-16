@@ -106,12 +106,20 @@ function isLibraryLike(input: unknown): input is { groups: Array<Partial<Hotword
 }
 
 async function readHotwordFile(): Promise<unknown> {
+  let content: string;
   try {
-    return JSON.parse(await readFile(hotwordFilePath(), "utf8")) as unknown;
+    content = await readFile(hotwordFilePath(), "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return EMPTY_HOTWORD_LIBRARY;
     }
+    throw error;
+  }
+
+  try {
+    return JSON.parse(content) as unknown;
+  } catch (error) {
+    await backupCorruptHotwordFile();
     return EMPTY_HOTWORD_LIBRARY;
   }
 }
@@ -124,6 +132,12 @@ async function writeHotwordFile(library: HotwordLibrary): Promise<void> {
   await rename(temporaryPath, filePath);
 }
 
+async function backupCorruptHotwordFile(): Promise<void> {
+  const filePath = hotwordFilePath();
+  const backupPath = `${filePath}.corrupt-${timestampForFileName(new Date())}`;
+  await rename(filePath, backupPath);
+}
+
 function withHotwordWrite<T>(operation: () => Promise<T>): Promise<T> {
   const result = writeQueue.then(operation, operation);
   writeQueue = result.then(
@@ -131,4 +145,12 @@ function withHotwordWrite<T>(operation: () => Promise<T>): Promise<T> {
     () => undefined
   );
   return result;
+}
+
+function timestampForFileName(date: Date): string {
+  return [
+    date.getFullYear(),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0")
+  ].join("-") + `_${String(date.getHours()).padStart(2, "0")}-${String(date.getMinutes()).padStart(2, "0")}-${String(date.getSeconds()).padStart(2, "0")}`;
 }

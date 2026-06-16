@@ -9,17 +9,21 @@ export function logsDirectory(): string {
 }
 
 export async function logEvent(event: string, metadata: Record<string, unknown> = {}): Promise<void> {
-  const directory = logsDirectory();
-  await mkdir(directory, { recursive: true });
-  await pruneLogs(directory);
+  try {
+    const directory = logsDirectory();
+    await mkdir(directory, { recursive: true });
 
-  const line = `${JSON.stringify({
-    ts: new Date().toISOString(),
-    event,
-    metadata: sanitizeMetadata(metadata)
-  })}\n`;
+    const line = `${JSON.stringify({
+      ts: new Date().toISOString(),
+      event,
+      metadata: sanitizeMetadata(metadata)
+    })}\n`;
 
-  await appendFile(join(directory, `${dateStamp(new Date())}.log`), line, "utf8");
+    await appendFile(join(directory, `${dateStamp(new Date())}.log`), line, "utf8");
+    await pruneLogs(directory);
+  } catch (error) {
+    console.warn("LectureCaption log write failed", error);
+  }
 }
 
 export async function openLogsDirectory(): Promise<void> {

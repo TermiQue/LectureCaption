@@ -54,6 +54,19 @@ export function FileImportView({ settings, onClose, onImported }: FileImportView
     }
   };
 
+  const cancelTranscribe = async (): Promise<void> => {
+    try {
+      await window.lectureCaption.file.cancelTranscribe();
+      setProgress((current) => ({
+        taskId: current?.taskId ?? null,
+        state: "failed",
+        message: "正在取消文件转写"
+      }));
+    } catch (reason) {
+      setError(appErrorFromUnknown(reason).message);
+    }
+  };
+
   return (
     <div className="modal-backdrop" role="presentation">
       <div className="settings-modal" role="dialog" aria-modal="true" aria-labelledby="file-import-title">
@@ -99,6 +112,11 @@ export function FileImportView({ settings, onClose, onImported }: FileImportView
         {error ? <p className="error-text">{error}</p> : null}
 
         <div className="modal-actions">
+          {isWorking ? (
+            <button className="secondary-button" type="button" onClick={() => void cancelTranscribe()}>
+              取消转写
+            </button>
+          ) : null}
           <button className="secondary-button" type="button" onClick={onClose} disabled={isWorking}>
             关闭
           </button>

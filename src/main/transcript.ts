@@ -1,7 +1,8 @@
 import { app } from "electron";
 import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
-import { relative, resolve, join } from "node:path";
+import { isAbsolute, relative, resolve, join } from "node:path";
 import type { CaptionSegment, TranscriptMetadata } from "../shared/types";
 import { formatTimestamp } from "../shared/types";
 
@@ -33,6 +34,7 @@ const SECTION_MARKERS: Record<string, { start: string; end: string }> = {
 };
 
 const fileWriteQueues = new Map<string, Promise<unknown>>();
+const openRawTranscriptPaths = new Set<string>();
 
 export function transcriptDirectory(): string {
   return join(app.getPath("documents"), "LectureCaption", "Transcripts");
@@ -41,8 +43,13 @@ export function transcriptDirectory(): string {
 export function assertTranscriptPath(filePath: string): string {
   const directory = resolve(transcriptDirectory());
   const resolved = resolve(filePath);
-  const pathRelativeToDirectory = relative(directory, resolved);
-  if (pathRelativeToDirectory.startsWith("..") || pathRelativeToDirectory === "" || pathRelativeToDirectory.startsWith("/")) {
+  const pathRelativeToDirectory = relative(realPathForCheck(directory), realPathForCheck(resolved));
+  if (
+    pathRelativeToDirectory.startsWith("..") ||
+    pathRelativeToDirectory === "" ||
+    pathRelativeToDirectory.startsWith("/") ||
+    isAbsolute(pathRelativeToDirectory)
+  ) {
     throw new Error("记录路径不在 LectureCaption Transcripts 目录内");
   }
 
@@ -81,11 +88,11 @@ ${metadataLines.join("\n")}
 ## 实时转写原文
 
 ${SECTION_MARKERS.raw.start}
-${SECTION_MARKERS.raw.end}
 
 `;
 
   await writeFile(filePath, header, "utf8");
+  openRawTranscriptPaths.add(filePath);
   return filePath;
 }
 
@@ -93,6 +100,11 @@ export async function appendTranscript(filePath: string, segment: CaptionSegment
   const safePath = assertTranscriptPath(filePath);
   await enqueueFileWrite(safePath, async () => {
     const line = `[${formatTimestamp(segment.startTime)}] ${sanitizeTranscriptLine(segment.text)}\n`;
+    if (openRawTranscriptPaths.has(safePath)) {
+      await appendFile(safePath, line, "utf8");
+      return;
+    }
+
     const current = await readFile(safePath, "utf8");
     const rawEndIndex = current.indexOf(SECTION_MARKERS.raw.end);
     if (rawEndIndex >= 0) {
@@ -132,17 +144,26 @@ export async function readTranscript(filePath: string): Promise<string> {
 
 export async function finishTranscript(): Promise<void> {
   await Promise.all([...fileWriteQueues.values()]);
+  await Promise.all([...openRawTranscriptPaths].map((filePath) => closeRawTranscriptSection(filePath)));
+  await Promise.all([...fileWriteQueues.values()]);
 }
 
 async function appendToSection(filePath: string, title: string, markerName: keyof typeof SECTION_MARKERS, content: string): Promise<void> {
   const safePath = assertTranscriptPath(filePath);
   await enqueueFileWrite(safePath, async () => {
-    const current = await readFile(safePath, "utf8");
+    const original = await readFile(safePath, "utf8");
+    const current = closeRawSectionIfNeeded(original);
+    openRawTranscriptPaths.delete(safePath);
     const markers = SECTION_MARKERS[markerName];
     const addition = `${content.trim()}\n\n`;
     const markerEndIndex = current.indexOf(markers.end);
     if (markerEndIndex >= 0) {
       await writeFile(safePath, `${current.slice(0, markerEndIndex)}${addition}${current.slice(markerEndIndex)}`, "utf8");
+      return;
+    }
+
+    if (current !== original) {
+      await writeFile(safePath, `${current.trimEnd()}\n\n## ${title}\n\n${markers.start}\n${addition}${markers.end}\n`, "utf8");
       return;
     }
 
@@ -153,7 +174,9 @@ async function appendToSection(filePath: string, title: string, markerName: keyo
 async function appendSection(filePath: string, title: string, markerName: keyof typeof SECTION_MARKERS, content: string): Promise<void> {
   const safePath = assertTranscriptPath(filePath);
   await enqueueFileWrite(safePath, async () => {
-    const current = await readFile(safePath, "utf8");
+    const original = await readFile(safePath, "utf8");
+    const current = closeRawSectionIfNeeded(original);
+    openRawTranscriptPaths.delete(safePath);
     const markers = SECTION_MARKERS[markerName];
     const sectionBlock = `## ${title}\n\n${markers.start}\n${content.trim()}\n${markers.end}\n`;
     const markerStartIndex = current.indexOf(markers.start);
@@ -170,6 +193,11 @@ async function appendSection(filePath: string, title: string, markerName: keyof 
     if (current.includes(sectionHeader)) {
       const pattern = new RegExp(`## ${escapeRegExp(title)}[\\s\\S]*?(?=\\n## |$)`);
       await writeFile(safePath, `${current.replace(pattern, sectionBlock).trimEnd()}\n`, "utf8");
+      return;
+    }
+
+    if (current !== original) {
+      await writeFile(safePath, `${current.trimEnd()}\n\n${sectionBlock}`, "utf8");
       return;
     }
 
@@ -193,6 +221,41 @@ async function enqueueFileWrite<T>(filePath: string, operation: () => Promise<T>
 
 async function waitForFileQueue(filePath: string): Promise<void> {
   await fileWriteQueues.get(filePath);
+}
+
+async function closeRawTranscriptSection(filePath: string): Promise<void> {
+  const safePath = assertTranscriptPath(filePath);
+  await enqueueFileWrite(safePath, async () => {
+    const current = await readFile(safePath, "utf8");
+    const next = closeRawSectionIfNeeded(current);
+    if (next !== current) {
+      await writeFile(safePath, next, "utf8");
+    }
+    openRawTranscriptPaths.delete(safePath);
+  });
+}
+
+function closeRawSectionIfNeeded(markdown: string): string {
+  const rawStartIndex = markdown.indexOf(SECTION_MARKERS.raw.start);
+  if (rawStartIndex < 0 || markdown.includes(SECTION_MARKERS.raw.end)) {
+    return markdown;
+  }
+
+  const rawContentStart = rawStartIndex + SECTION_MARKERS.raw.start.length;
+  const nextSectionIndex = markdown.indexOf("\n## ", rawContentStart);
+  if (nextSectionIndex >= 0) {
+    return `${markdown.slice(0, nextSectionIndex).trimEnd()}\n${SECTION_MARKERS.raw.end}\n${markdown.slice(nextSectionIndex)}`;
+  }
+
+  return `${markdown.trimEnd()}\n${SECTION_MARKERS.raw.end}\n`;
+}
+
+function realPathForCheck(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return resolve(path);
+  }
 }
 
 function sanitizeTranscriptLine(text: string): string {

@@ -12,14 +12,14 @@ export function HistoryView({ onClose }: HistoryViewProps) {
   const [hotwordLibrary, setHotwordLibrary] = useState<HotwordLibrary>({ groups: [], activeGroupIds: [] });
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async (searchQuery = query): Promise<void> => {
+  const load = useCallback(async (searchQuery: string): Promise<void> => {
     try {
       setError(null);
       setSessions(searchQuery.trim() ? await window.lectureCaption.history.search(searchQuery) : await window.lectureCaption.history.list());
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     }
-  }, [query]);
+  }, []);
 
   useEffect(() => {
     void load("");
@@ -45,7 +45,7 @@ export function HistoryView({ onClose }: HistoryViewProps) {
     }
 
     await window.lectureCaption.history.rename(session.id, title);
-    await load();
+    await load(query);
   };
 
   const editTags = async (session: HistorySession): Promise<void> => {
@@ -58,7 +58,7 @@ export function HistoryView({ onClose }: HistoryViewProps) {
       session.id,
       value.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean)
     );
-    await load();
+    await load(query);
   };
 
   const remove = async (session: HistorySession): Promise<void> => {
@@ -67,7 +67,7 @@ export function HistoryView({ onClose }: HistoryViewProps) {
     }
 
     await window.lectureCaption.history.delete(session.id, true);
-    await load();
+    await load(query);
   };
 
   const suggestTerms = async (session: HistorySession): Promise<void> => {
@@ -92,7 +92,7 @@ export function HistoryView({ onClose }: HistoryViewProps) {
         return;
       }
 
-      const nextWords = [...group.words, ...accepted.split(/\r?\n/)];
+      const nextWords = [...group.words, ...parseAcceptedTerms(accepted)];
       const nextLibrary = await window.lectureCaption.hotwords.saveGroup({
         ...group,
         words: nextWords,
@@ -181,6 +181,22 @@ export function HistoryView({ onClose }: HistoryViewProps) {
       </div>
     </div>
   );
+}
+
+function parseAcceptedTerms(value: string): string[] {
+  const seen = new Set<string>();
+  const terms: string[] = [];
+  for (const line of value.split(/\r?\n/)) {
+    const term = line.replace(/^[-*+\d.、\s]+/, "").replace(/\s+/g, " ").trim();
+    if (!term || seen.has(term) || term.length > 40) {
+      continue;
+    }
+
+    seen.add(term);
+    terms.push(term);
+  }
+
+  return terms;
 }
 
 function sourceLabel(source: HistorySession["source"]): string {

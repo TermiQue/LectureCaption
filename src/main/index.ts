@@ -12,7 +12,7 @@ import {
 } from "electron";
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createAsrSession, type RealtimeAsrSession } from "./fun-asr";
 import { loadAPIKey, loadSettings, saveSettings, updateCaptionWindowSettings } from "./settings-store";
 import {
@@ -83,6 +83,7 @@ let lastStatsSentAt = 0;
 let pendingCaptionSettingsTimer: NodeJS.Timeout | null = null;
 let captionWindowLoaded = false;
 let lastCaptionPayload: CaptionWindowPayload | null = null;
+let activeFileTranscribeAbortController: AbortController | null = null;
 const pickedFiles = new Set<string>();
 
 function createMainWindow(): BrowserWindowType {
@@ -119,7 +120,9 @@ function createMainWindow(): BrowserWindowType {
 
 function showMainWindow(): void {
   const window = mainWindow && !mainWindow.isDestroyed() ? mainWindow : createMainWindow();
-  app.show();
+  if (process.platform === "darwin") {
+    app.show();
+  }
 
   if (window.isMinimized()) {
     window.restore();
@@ -298,11 +301,16 @@ function registerIpc(): void {
   ipcMain.handle("asr:finish", async (event) => {
     assertMainSender(event);
     const session = asrSession;
-    asrSession = null;
     setRuntimeStats({ connectionState: "closing" }, true);
     void logEvent("asr.finish");
-    await session?.finish();
-    setRuntimeStats({ connectionState: "closed" }, true);
+    try {
+      await session?.finish();
+    } finally {
+      if (asrSession === session) {
+        asrSession = null;
+      }
+      setRuntimeStats({ connectionState: "closed" }, true);
+    }
   });
   ipcMain.handle("asr:abort", (event) => {
     assertMainSender(event);
@@ -323,7 +331,7 @@ function registerIpc(): void {
     };
     const filePath = await startTranscript(safeMetadata);
     void logEvent("transcript.created", {
-      fileName: filePath.split("/").at(-1),
+      fileName: basename(filePath),
       audioSourceKind: safeMetadata.audioSourceKind
     });
     void indexTranscript(filePath, safeMetadata);
@@ -356,7 +364,7 @@ function registerIpc(): void {
     const apiKey = useRemote && settings.allowRemoteTextProcessing ? await loadAPIKey().catch(() => "") : "";
     const refinedText = await refineTranscriptWithModel(markdown, hotwords, apiKey);
     await appendRefinedTranscript(safePath, refinedText);
-    void logEvent("transcript.refined", { fileName: safePath.split("/").at(-1), remote: Boolean(apiKey) });
+    void logEvent("transcript.refined", { fileName: basename(safePath), remote: Boolean(apiKey) });
     return { filePath: safePath, refinedText };
   });
   ipcMain.handle("transcript:summarize", async (event, filePath: string, useRemote: boolean) => {
@@ -368,7 +376,7 @@ function registerIpc(): void {
     const summaryText = await summarizeTranscriptWithModel(markdown, hotwords, apiKey);
     await appendSummaryTranscript(safePath, summaryText);
     await updateHistorySummary(safePath, summaryText);
-    void logEvent("transcript.summarized", { fileName: safePath.split("/").at(-1), remote: Boolean(apiKey) });
+    void logEvent("transcript.summarized", { fileName: basename(safePath), remote: Boolean(apiKey) });
     return { filePath: safePath, summaryText };
   });
   ipcMain.handle("transcript:analyze", async (event, filePath: string, dimension: TranscriptAnalysisDimension, useRemote: boolean) => {
@@ -380,7 +388,7 @@ function registerIpc(): void {
     const title = analysisTitle(dimension);
     const content = await analyzeTranscriptWithModel(markdown, sanitizeAnalysisDimension(dimension), hotwords, apiKey);
     await appendAnalysisTranscript(safePath, title, content);
-    void logEvent("transcript.analyzed", { fileName: safePath.split("/").at(-1), dimension, remote: Boolean(apiKey) });
+    void logEvent("transcript.analyzed", { fileName: basename(safePath), dimension, remote: Boolean(apiKey) });
     return { filePath: safePath, title, content };
   });
   ipcMain.handle("transcript:custom-analyze", async (event, filePath: string, prompt: string, useRemote: boolean) => {
@@ -396,7 +404,7 @@ function registerIpc(): void {
     const apiKey = useRemote && settings.allowRemoteTextProcessing ? await loadAPIKey().catch(() => "") : "";
     const content = await customAnalyzeTranscriptWithModel(markdown, safePrompt, hotwords, apiKey);
     await appendCustomAnalysisTranscript(safePath, safePrompt, content);
-    void logEvent("transcript.custom_analyzed", { fileName: safePath.split("/").at(-1), remote: Boolean(apiKey) });
+    void logEvent("transcript.custom_analyzed", { fileName: basename(safePath), remote: Boolean(apiKey) });
     return { filePath: safePath, title: "自定义分析", content };
   });
   ipcMain.handle(
@@ -413,7 +421,7 @@ function registerIpc(): void {
       const apiKey = useRemote && settings.allowRemoteTextProcessing ? await loadAPIKey().catch(() => "") : "";
       const answer = await askTranscriptWithModel(markdown, safeQuestion, sanitizeAskHistory(history), apiKey);
       await appendQuestionAnswerTranscript(safePath, safeQuestion, answer);
-      void logEvent("transcript.asked", { fileName: safePath.split("/").at(-1), remote: Boolean(apiKey) });
+      void logEvent("transcript.asked", { fileName: basename(safePath), remote: Boolean(apiKey) });
       return { filePath: safePath, answer };
     }
   );
@@ -435,60 +443,74 @@ function registerIpc(): void {
     const filePath = result.filePaths[0];
     pickedFiles.add(filePath);
     const stats = await stat(filePath);
-    return { filePath, name: filePath.split("/").at(-1) ?? filePath, size: stats.size };
+    return { filePath, name: basename(filePath), size: stats.size };
   });
   ipcMain.handle("file:transcribe", async (event, input: FileTranscribeInput) => {
     assertMainSender(event);
+    activeFileTranscribeAbortController?.abort();
+    const abortController = new AbortController();
+    activeFileTranscribeAbortController = abortController;
     const safeInput = sanitizeFileTranscribeInput(input);
-    if (safeInput.sourceFilePath && !pickedFiles.has(safeInput.sourceFilePath)) {
-      throw new Error("请先通过导入按钮选择本地文件");
-    }
+    try {
+      if (safeInput.sourceFilePath && !pickedFiles.has(safeInput.sourceFilePath)) {
+        throw new Error("请先通过导入按钮选择本地文件");
+      }
 
-    const settings = await loadSettings();
-    const activeGroupNames = await getActiveHotwordGroupNames();
-    const allHotwords = mergeHotwords(parseHotwords(settings.hotwords), await getActiveHotwords());
-    const emit = (progress: FileTranscribeProgress): void => {
-      event.sender.send("file:transcribe-progress", progress);
-    };
-    const result = await transcribeFile({
-      apiKey: await loadAPIKey(),
-      sourceFilePath: safeInput.sourceFilePath,
-      fileUrl: safeInput.fileUrl,
-      configuration: {
-        ...settings.configuration,
-        languageHint: safeInput.languageHint
-      },
-      emit
-    });
-    emit({ taskId: result.taskId, state: "writing", message: "正在写入 Markdown 记录" });
-    const metadata: TranscriptMetadata = {
-      startedAt: new Date().toISOString(),
-      model: "paraformer-v2",
-      source: "file",
-      audioSource: result.originalFileName || safeInput.fileUrl || "导入文件",
-      audioSourceKind: "unknown",
-      audioPath: result.audioPath,
-      originalFileName: result.originalFileName,
-      configuration: {
-        ...settings.configuration,
-        languageHint: safeInput.languageHint
-      },
-      hotwordCount: allHotwords.length,
-      activeHotwordGroups: activeGroupNames
-    };
-    const filePath = await startTranscript(metadata);
-    for (const segment of result.segments) {
-      await appendTranscript(filePath, segment);
+      const settings = await loadSettings();
+      const activeGroupNames = await getActiveHotwordGroupNames();
+      const allHotwords = mergeHotwords(parseHotwords(settings.hotwords), await getActiveHotwords());
+      const emit = (progress: FileTranscribeProgress): void => {
+        event.sender.send("file:transcribe-progress", progress);
+      };
+      const result = await transcribeFile({
+        apiKey: await loadAPIKey(),
+        sourceFilePath: safeInput.sourceFilePath,
+        fileUrl: safeInput.fileUrl,
+        configuration: {
+          ...settings.configuration,
+          languageHint: safeInput.languageHint
+        },
+        emit,
+        signal: abortController.signal
+      });
+      emit({ taskId: result.taskId, state: "writing", message: "正在写入 Markdown 记录" });
+      const metadata: TranscriptMetadata = {
+        startedAt: new Date().toISOString(),
+        model: "paraformer-v2",
+        source: "file",
+        audioSource: result.originalFileName || safeInput.fileUrl || "导入文件",
+        audioSourceKind: "unknown",
+        audioPath: result.audioPath,
+        originalFileName: result.originalFileName,
+        configuration: {
+          ...settings.configuration,
+          languageHint: safeInput.languageHint
+        },
+        hotwordCount: allHotwords.length,
+        activeHotwordGroups: activeGroupNames
+      };
+      const filePath = await startTranscript(metadata);
+      for (const segment of result.segments) {
+        await appendTranscript(filePath, segment);
+      }
+      await finishTranscript();
+      await indexTranscript(filePath, metadata);
+      emit({ taskId: result.taskId, state: "succeeded", message: "文件转写完成" });
+      void logEvent("file.transcribed", {
+        fileName: result.originalFileName,
+        segmentCount: result.segments.length,
+        hasAudioPath: Boolean(result.audioPath)
+      });
+      return { ...result, filePath };
+    } finally {
+      if (activeFileTranscribeAbortController === abortController) {
+        activeFileTranscribeAbortController = null;
+      }
     }
-    await finishTranscript();
-    await indexTranscript(filePath, metadata);
-    emit({ taskId: result.taskId, state: "succeeded", message: "文件转写完成" });
-    void logEvent("file.transcribed", {
-      fileName: result.originalFileName,
-      segmentCount: result.segments.length,
-      hasAudioPath: Boolean(result.audioPath)
-    });
-    return { ...result, filePath };
+  });
+  ipcMain.handle("file:cancel-transcribe", (event) => {
+    assertMainSender(event);
+    activeFileTranscribeAbortController?.abort();
   });
   ipcMain.handle("audio:save-live-recording", async (event, transcriptFilePath: string, frames: unknown[], sampleRate: number) => {
     assertMainSender(event);
@@ -499,7 +521,7 @@ function registerIpc(): void {
 
     const audioPath = await saveLivePcmRecording(assertTranscriptPath(transcriptFilePath), buffers, clampNumber(sampleRate, 8_000, 48_000, 16_000));
     await updateHistoryAudio(assertTranscriptPath(transcriptFilePath), audioPath);
-    void logEvent("audio.live_saved", { fileName: audioPath.split("/").at(-1), frames: buffers.length });
+    void logEvent("audio.live_saved", { fileName: basename(audioPath), frames: buffers.length });
     return audioPath;
   });
   ipcMain.handle("audio:open", (event, filePath: string) => {
@@ -781,11 +803,15 @@ function assertMainSender(event: IpcMainInvokeEvent | IpcMainEvent): void {
 }
 
 function isMainSender(event: IpcMainInvokeEvent | IpcMainEvent): boolean {
-  return Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents);
+  return Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents && isTopLevelSender(event));
 }
 
 function isCaptionSender(event: IpcMainEvent): boolean {
-  return Boolean(captionWindow && !captionWindow.isDestroyed() && event.sender === captionWindow.webContents);
+  return Boolean(captionWindow && !captionWindow.isDestroyed() && event.sender === captionWindow.webContents && isTopLevelSender(event));
+}
+
+function isTopLevelSender(event: IpcMainInvokeEvent | IpcMainEvent): boolean {
+  return event.senderFrame === null || event.senderFrame === event.sender.mainFrame;
 }
 
 function sanitizeAsrConfig(config: AsrSessionConfig): AsrSessionConfig {

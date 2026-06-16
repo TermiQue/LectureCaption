@@ -227,13 +227,11 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
           <span>来源类型</span>
           <select value={audioSourceKind} onChange={(event) => setAudioSourceKind(event.target.value === "system" ? "system" : "microphone")}>
             <option value="microphone">麦克风</option>
-            <option value="system">系统声音 / BlackHole</option>
+            <option value="system">{systemAudioSourceLabel()}</option>
           </select>
         </label>
 
-        <p className="field-help">
-          识别电脑内部声音时，请先安装 BlackHole，并在 macOS 音频设置或会议软件中把声音路由到 BlackHole，再在这里选择对应输入设备。
-        </p>
+        <p className="field-help">{systemAudioHelpText()}</p>
 
         <div className="inline-actions">
           <button className="secondary-button" type="button" onClick={() => void loadAudioInputDevices()}>
@@ -419,9 +417,25 @@ function audioInputDeviceLabel(device: MediaDeviceInfo, index: number): string {
   if (device.deviceId === "default" || /^default\b/i.test(label)) {
     tags.push("默认");
   }
-  if (/blackhole/i.test(label)) {
+  if (/blackhole|stereo mix|立体声混音|vb-audio|cable output|voicemeeter/i.test(label)) {
     tags.push("系统声音");
   }
 
   return tags.length > 0 ? `${label}（${tags.join(" / ")}）` : label;
+}
+
+function systemAudioSourceLabel(): string {
+  return isWindowsPlatform() ? "系统声音 / 立体声混音 / VB-Cable" : "系统声音 / BlackHole";
+}
+
+function systemAudioHelpText(): string {
+  if (isWindowsPlatform()) {
+    return "识别电脑内部声音时，请在 Windows 声音设置中启用“立体声混音”，或安装 VB-Cable / VoiceMeeter 后选择对应输入设备。";
+  }
+
+  return "识别电脑内部声音时，请先安装 BlackHole，并在 macOS 音频设置或会议软件中把声音路由到 BlackHole，再在这里选择对应输入设备。";
+}
+
+function isWindowsPlatform(): boolean {
+  return /Windows/i.test(navigator.userAgent);
 }

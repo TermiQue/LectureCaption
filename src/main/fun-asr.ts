@@ -101,6 +101,11 @@ class FunAsrSession implements RealtimeAsrSession {
     });
 
     this.ws.on("open", () => {
+      if (this.state !== "connecting") {
+        this.ws?.close();
+        return;
+      }
+
       this.state = "starting";
       this.sendJson(buildRunTask(this.taskId, this.config));
     });

@@ -1,11 +1,12 @@
-import { readFile, stat } from "node:fs/promises";
+import { openAsBlob } from "node:fs";
+import { stat } from "node:fs/promises";
 import { basename } from "node:path";
 import type {
   CaptionConfiguration,
-  CaptionSegment,
   FileTranscribeProgress,
   FileTranscribeResult
 } from "../shared/types";
+import { parseTranscriptionSegments, type TranscriptionResultJson } from "../shared/file-transcription";
 import { archiveAudioFile } from "./audio-archive";
 
 const UPLOAD_POLICY_URL = "https://dashscope.aliyuncs.com/api/v1/uploads";
@@ -14,6 +15,9 @@ const TASK_QUERY_URL = "https://dashscope.aliyuncs.com/api/v1/tasks";
 const FILE_TRANSCRIBE_MODEL = "paraformer-v2";
 const POLL_INTERVAL_MS = 2_000;
 const MAX_POLL_COUNT = 1_800;
+const REQUEST_TIMEOUT_MS = 30_000;
+const UPLOAD_TIMEOUT_MS = 10 * 60_000;
+const DOWNLOAD_TIMEOUT_MS = 60_000;
 
 export interface FileTranscribeRequest {
   apiKey: string;
@@ -21,6 +25,7 @@ export interface FileTranscribeRequest {
   fileUrl?: string;
   configuration: CaptionConfiguration;
   emit: (progress: FileTranscribeProgress) => void;
+  signal?: AbortSignal;
 }
 
 interface UploadPolicy {
@@ -61,27 +66,11 @@ interface TaskQueryResponse {
   message?: string;
 }
 
-interface TranscriptionResultJson {
-  properties?: {
-    original_duration_in_milliseconds?: number;
-    original_duration?: number;
-  };
-  transcripts?: Array<{
-    text?: string;
-    content_duration_in_milliseconds?: number;
-    sentences?: Array<{
-      begin_time?: number;
-      end_time?: number;
-      text?: string;
-      sentence_id?: number;
-    }>;
-  }>;
-}
-
 export async function transcribeFile(request: FileTranscribeRequest): Promise<FileTranscribeResult> {
   if (!request.apiKey) {
     throw new Error("请先在设置中保存阿里云 DashScope API Key");
   }
+  throwIfAborted(request.signal);
 
   let audioPath: string | undefined;
   let originalFileName: string | undefined;
@@ -90,25 +79,26 @@ export async function transcribeFile(request: FileTranscribeRequest): Promise<Fi
   if (request.sourceFilePath) {
     request.emit({ taskId: null, state: "archiving", message: "正在归档原文件" });
     audioPath = await archiveAudioFile(request.sourceFilePath);
+    throwIfAborted(request.signal);
     originalFileName = basename(request.sourceFilePath);
     request.emit({ taskId: null, state: "uploading", message: "正在上传到百炼临时存储" });
-    sourceUrl = await uploadTemporaryFile(request.apiKey, FILE_TRANSCRIBE_MODEL, audioPath);
+    sourceUrl = await uploadTemporaryFile(request.apiKey, FILE_TRANSCRIBE_MODEL, audioPath, request.signal);
   }
 
   if (!isSupportedRemoteUrl(sourceUrl)) {
     throw new Error("文件转写需要本地文件或 http/https/oss URL");
   }
 
-  const taskId = await submitTranscriptionTask(request.apiKey, sourceUrl, request.configuration);
+  const taskId = await submitTranscriptionTask(request.apiKey, sourceUrl, request.configuration, request.signal);
   request.emit({ taskId, state: "submitted", message: "文件转写任务已提交" });
-  const taskResult = await waitForTask(request.apiKey, taskId, request.emit);
+  const taskResult = await waitForTask(request.apiKey, taskId, request.emit, request.signal);
   const resultUrl = taskResult.output?.results?.find((item) => item.subtask_status === "SUCCEEDED")?.transcription_url;
   if (!resultUrl) {
     const failedResult = taskResult.output?.results?.find((item) => item.subtask_status === "FAILED");
     throw new Error(failedResult?.message || taskResult.message || "文件转写任务没有返回结果地址");
   }
 
-  const transcription = await downloadTranscriptionResult(resultUrl);
+  const transcription = await downloadTranscriptionResult(resultUrl, request.signal);
   const segments = parseTranscriptionSegments(transcription);
   const durationSeconds =
     (transcription.properties?.original_duration_in_milliseconds ?? transcription.properties?.original_duration ?? 0) / 1000 ||
@@ -125,41 +115,9 @@ export async function transcribeFile(request: FileTranscribeRequest): Promise<Fi
   };
 }
 
-export function parseTranscriptionSegments(result: TranscriptionResultJson): CaptionSegment[] {
-  const segments: CaptionSegment[] = [];
-  for (const transcript of result.transcripts ?? []) {
-    for (const sentence of transcript.sentences ?? []) {
-      const text = typeof sentence.text === "string" ? sentence.text.trim() : "";
-      if (!text) {
-        continue;
-      }
-
-      const startTime = Math.max(0, (sentence.begin_time ?? 0) / 1000);
-      const endTime = Math.max(startTime, (sentence.end_time ?? sentence.begin_time ?? 0) / 1000);
-      segments.push({
-        id: `file-${sentence.sentence_id ?? segments.length}-${sentence.begin_time ?? 0}`,
-        startTime,
-        endTime,
-        text
-      });
-    }
-
-    if (segments.length === 0 && transcript.text?.trim()) {
-      const durationMs = transcript.content_duration_in_milliseconds ?? result.properties?.original_duration_in_milliseconds ?? 0;
-      segments.push({
-        id: "file-0",
-        startTime: 0,
-        endTime: durationMs / 1000,
-        text: transcript.text.trim()
-      });
-    }
-  }
-
-  return segments;
-}
-
-async function uploadTemporaryFile(apiKey: string, model: string, filePath: string): Promise<string> {
-  const policy = await getUploadPolicy(apiKey, model);
+async function uploadTemporaryFile(apiKey: string, model: string, filePath: string, signal?: AbortSignal): Promise<string> {
+  throwIfAborted(signal);
+  const policy = await getUploadPolicy(apiKey, model, signal);
   if (policy.max_file_size_mb) {
     const fileStats = await stat(filePath);
     if (fileStats.size > policy.max_file_size_mb * 1024 * 1024) {
@@ -177,12 +135,19 @@ async function uploadTemporaryFile(apiKey: string, model: string, filePath: stri
   form.append("x-oss-forbid-overwrite", policy.x_oss_forbid_overwrite);
   form.append("key", key);
   form.append("success_action_status", "200");
-  form.append("file", new Blob([await readFile(filePath)]), fileName);
+  form.append("file", await openAsBlob(filePath), fileName);
+  throwIfAborted(signal);
 
-  const response = await fetch(policy.upload_host, {
+  const response = await fetchWithTimeout(
+    policy.upload_host,
+    {
     method: "POST",
     body: form
-  });
+    },
+    UPLOAD_TIMEOUT_MS,
+    "临时文件上传",
+    signal
+  );
   if (!response.ok) {
     throw new Error(`临时文件上传失败：HTTP ${response.status}`);
   }
@@ -190,16 +155,16 @@ async function uploadTemporaryFile(apiKey: string, model: string, filePath: stri
   return `oss://${key}`;
 }
 
-async function getUploadPolicy(apiKey: string, model: string): Promise<UploadPolicy> {
+async function getUploadPolicy(apiKey: string, model: string, signal?: AbortSignal): Promise<UploadPolicy> {
   const url = new URL(UPLOAD_POLICY_URL);
   url.searchParams.set("action", "getPolicy");
   url.searchParams.set("model", model);
-  const response = await fetch(url, {
+  const response = await fetchWithTimeout(url, {
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json"
     }
-  });
+  }, REQUEST_TIMEOUT_MS, "获取临时上传凭证", signal);
   const data = (await response.json().catch(() => ({}))) as { data?: Partial<UploadPolicy>; message?: string };
   if (!response.ok || !data.data) {
     throw new Error(data.message || `获取临时上传凭证失败：HTTP ${response.status}`);
@@ -224,9 +189,10 @@ async function getUploadPolicy(apiKey: string, model: string): Promise<UploadPol
 async function submitTranscriptionTask(
   apiKey: string,
   fileUrl: string,
-  configuration: CaptionConfiguration
+  configuration: CaptionConfiguration,
+  signal?: AbortSignal
 ): Promise<string> {
-  const response = await fetch(TRANSCRIPTION_URL, {
+  const response = await fetchWithTimeout(TRANSCRIPTION_URL, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -246,7 +212,7 @@ async function submitTranscriptionTask(
         language_hints: [configuration.languageHint]
       }
     })
-  });
+  }, REQUEST_TIMEOUT_MS, "提交文件转写任务", signal);
   const data = (await response.json().catch(() => ({}))) as TaskSubmitResponse;
   if (!response.ok) {
     throw new Error(data.message || `提交文件转写任务失败：HTTP ${response.status}`);
@@ -263,20 +229,12 @@ async function submitTranscriptionTask(
 async function waitForTask(
   apiKey: string,
   taskId: string,
-  emit: (progress: FileTranscribeProgress) => void
+  emit: (progress: FileTranscribeProgress) => void,
+  signal?: AbortSignal
 ): Promise<TaskQueryResponse> {
   for (let attempt = 0; attempt < MAX_POLL_COUNT; attempt += 1) {
-    const response = await fetch(`${TASK_QUERY_URL}/${encodeURIComponent(taskId)}`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json"
-      }
-    });
-    const data = (await response.json().catch(() => ({}))) as TaskQueryResponse;
-    if (!response.ok) {
-      throw new Error(data.message || `查询文件转写任务失败：HTTP ${response.status}`);
-    }
+    throwIfAborted(signal);
+    const data = await queryTranscriptionTask(apiKey, taskId, signal);
 
     const status = data.output?.task_status;
     if (status === "SUCCEEDED") {
@@ -287,14 +245,14 @@ async function waitForTask(
     }
 
     emit({ taskId, state: "running", message: status === "PENDING" ? "任务排队中" : "任务识别中" });
-    await delay(POLL_INTERVAL_MS);
+    await delay(POLL_INTERVAL_MS, signal);
   }
 
   throw new Error("文件转写任务超时");
 }
 
-async function downloadTranscriptionResult(url: string): Promise<TranscriptionResultJson> {
-  const response = await fetch(url);
+async function downloadTranscriptionResult(url: string, signal?: AbortSignal): Promise<TranscriptionResultJson> {
+  const response = await fetchWithTimeout(url, {}, DOWNLOAD_TIMEOUT_MS, "下载文件转写结果", signal);
   if (!response.ok) {
     throw new Error(`下载文件转写结果失败：HTTP ${response.status}`);
   }
@@ -302,12 +260,105 @@ async function downloadTranscriptionResult(url: string): Promise<TranscriptionRe
   return (await response.json()) as TranscriptionResultJson;
 }
 
+async function queryTranscriptionTask(apiKey: string, taskId: string, signal?: AbortSignal): Promise<TaskQueryResponse> {
+  const url = `${TASK_QUERY_URL}/${encodeURIComponent(taskId)}`;
+  const headers = {
+    Authorization: `Bearer ${apiKey}`,
+    "Content-Type": "application/json"
+  };
+  let response = await fetchWithTimeout(
+    url,
+    {
+      method: "POST",
+      headers
+    },
+    REQUEST_TIMEOUT_MS,
+    "查询文件转写任务",
+    signal
+  );
+
+  if (response.status === 405) {
+    response = await fetchWithTimeout(
+      url,
+      {
+        method: "GET",
+        headers
+      },
+      REQUEST_TIMEOUT_MS,
+      "查询文件转写任务",
+      signal
+    );
+  }
+
+  const data = (await response.json().catch(() => ({}))) as TaskQueryResponse;
+  if (!response.ok) {
+    throw new Error(data.message || `查询文件转写任务失败：HTTP ${response.status}`);
+  }
+
+  return data;
+}
+
+async function fetchWithTimeout(
+  input: string | URL,
+  init: RequestInit,
+  timeoutMs: number,
+  label: string,
+  signal?: AbortSignal
+): Promise<Response> {
+  const controller = new AbortController();
+  const abort = (): void => {
+    controller.abort();
+  };
+  const timeout = setTimeout(() => {
+    controller.abort();
+  }, timeoutMs);
+  if (signal?.aborted) {
+    clearTimeout(timeout);
+    throw new Error("文件转写已取消");
+  }
+  signal?.addEventListener("abort", abort, { once: true });
+
+  try {
+    return await fetch(input, {
+      ...init,
+      signal: controller.signal
+    });
+  } catch (error) {
+    if (signal?.aborted) {
+      throw new Error("文件转写已取消");
+    }
+    if (controller.signal.aborted) {
+      throw new Error(`${label}超时`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener("abort", abort);
+  }
+}
+
 function isSupportedRemoteUrl(url: string): boolean {
   return /^https?:\/\//i.test(url) || url.startsWith("oss://");
 }
 
-async function delay(milliseconds: number): Promise<void> {
+async function delay(milliseconds: number, signal?: AbortSignal): Promise<void> {
+  throwIfAborted(signal);
   await new Promise((resolve) => {
-    setTimeout(resolve, milliseconds);
+    const timeout = setTimeout(resolve, milliseconds);
+    signal?.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timeout);
+        resolve(undefined);
+      },
+      { once: true }
+    );
   });
+  throwIfAborted(signal);
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new Error("文件转写已取消");
+  }
 }

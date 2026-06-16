@@ -1,7 +1,8 @@
 import { app, shell } from "electron";
 import { randomUUID } from "node:crypto";
-import { copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import { basename, extname, join, relative, resolve } from "node:path";
+import { copyFile, mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
+import { realpathSync } from "node:fs";
+import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { assertTranscriptPath } from "./transcript";
 
 const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
@@ -14,8 +15,13 @@ export function audioArchiveDirectory(): string {
 export function assertAudioPath(filePath: string): string {
   const directory = resolve(audioArchiveDirectory());
   const resolved = resolve(filePath);
-  const pathRelativeToDirectory = relative(directory, resolved);
-  if (pathRelativeToDirectory.startsWith("..") || pathRelativeToDirectory === "" || pathRelativeToDirectory.startsWith("/")) {
+  const pathRelativeToDirectory = relative(realPathForCheck(directory), realPathForCheck(resolved));
+  if (
+    pathRelativeToDirectory.startsWith("..") ||
+    pathRelativeToDirectory === "" ||
+    pathRelativeToDirectory.startsWith("/") ||
+    isAbsolute(pathRelativeToDirectory)
+  ) {
     throw new Error("音频路径不在 LectureCaption Audio 目录内");
   }
 
@@ -36,7 +42,14 @@ export async function archiveAudioFile(sourcePath: string): Promise<string> {
   const extension = extname(sourcePath).slice(0, 16) || ".bin";
   const name = sanitizeFileStem(basename(sourcePath, extname(sourcePath)));
   const targetPath = join(directory, `${timestampForFileName()}_${randomUUID().slice(0, 8)}_${name}${extension}`);
-  await copyFile(sourcePath, targetPath);
+  const temporaryPath = `${targetPath}.${process.pid}.tmp`;
+  try {
+    await copyFile(sourcePath, temporaryPath);
+    await rename(temporaryPath, targetPath);
+  } catch (error) {
+    await unlink(temporaryPath).catch(() => undefined);
+    throw error;
+  }
   return targetPath;
 }
 
@@ -50,7 +63,7 @@ export async function saveLivePcmRecording(
   await mkdir(directory, { recursive: true });
   const transcriptStem = sanitizeFileStem(basename(safeTranscriptPath, ".md"));
   const audioPath = join(directory, `${transcriptStem}.wav`);
-  await writeFile(audioPath, buildWavFile(frames, sampleRate));
+  await writeWavFile(audioPath, frames, sampleRate);
   return audioPath;
 }
 
@@ -69,11 +82,24 @@ export async function readArchivedAudio(filePath: string): Promise<Buffer> {
   return readFile(assertAudioPath(filePath));
 }
 
-function buildWavFile(frames: PcmFrame[], sampleRate: number): Buffer {
-  const pcmBuffers = frames.map((frame) =>
-    frame instanceof ArrayBuffer ? Buffer.from(frame) : Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength)
-  );
-  const dataSize = pcmBuffers.reduce((total, buffer) => total + buffer.byteLength, 0);
+async function writeWavFile(filePath: string, frames: PcmFrame[], sampleRate: number): Promise<void> {
+  const dataSize = frames.reduce((total, frame) => total + frameByteLength(frame), 0);
+  const file = await open(filePath, "w");
+  try {
+    await file.write(buildWavHeader(dataSize, sampleRate));
+    for (const frame of frames) {
+      await file.write(frameToBuffer(frame));
+    }
+  } catch (error) {
+    await file.close().catch(() => undefined);
+    await unlink(filePath).catch(() => undefined);
+    throw error;
+  }
+
+  await file.close();
+}
+
+function buildWavHeader(dataSize: number, sampleRate: number): Buffer {
   const header = Buffer.alloc(44);
   header.write("RIFF", 0);
   header.writeUInt32LE(36 + dataSize, 4);
@@ -88,7 +114,23 @@ function buildWavFile(frames: PcmFrame[], sampleRate: number): Buffer {
   header.writeUInt16LE(16, 34);
   header.write("data", 36);
   header.writeUInt32LE(dataSize, 40);
-  return Buffer.concat([header, ...pcmBuffers]);
+  return header;
+}
+
+function frameToBuffer(frame: PcmFrame): Buffer {
+  return frame instanceof ArrayBuffer ? Buffer.from(frame) : Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength);
+}
+
+function frameByteLength(frame: PcmFrame): number {
+  return frame instanceof ArrayBuffer ? frame.byteLength : frame.byteLength;
+}
+
+function realPathForCheck(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return resolve(path);
+  }
 }
 
 function sanitizeFileStem(value: string): string {
