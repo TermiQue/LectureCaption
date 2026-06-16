@@ -9,7 +9,7 @@ let mainWindow: BrowserWindowType | null = null;
 let captionWindow: BrowserWindowType | null = null;
 let asrSession: RealtimeAsrSession | null = null;
 
-function createMainWindow(): void {
+function createMainWindow(): BrowserWindowType {
   mainWindow = new BrowserWindow({
     width: 940,
     height: 680,
@@ -30,6 +30,24 @@ function createMainWindow(): void {
   } else {
     void mainWindow.loadFile(join(__dirname, "../renderer/index.html"));
   }
+
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
+
+  return mainWindow;
+}
+
+function showMainWindow(): void {
+  const window = mainWindow && !mainWindow.isDestroyed() ? mainWindow : createMainWindow();
+  app.show();
+
+  if (window.isMinimized()) {
+    window.restore();
+  }
+
+  window.show();
+  window.focus();
 }
 
 function createCaptionWindow(): BrowserWindowType {
@@ -38,19 +56,22 @@ function createCaptionWindow(): BrowserWindowType {
   }
 
   const display = screen.getPrimaryDisplay().workArea;
+  const width = 820;
+  const height = 118;
   captionWindow = new BrowserWindow({
-    width: 860,
-    height: 132,
-    x: Math.round(display.x + (display.width - 860) / 2),
-    y: Math.round(display.y + display.height - 172),
+    width,
+    height,
+    x: Math.round(display.x + (display.width - width) / 2),
+    y: Math.round(display.y + 64),
     frame: false,
     transparent: true,
     resizable: false,
     movable: true,
+    focusable: false,
     show: false,
     alwaysOnTop: true,
     skipTaskbar: true,
-    hasShadow: false,
+    hasShadow: true,
     title: "LectureCaption 字幕",
     webPreferences: {
       preload: join(__dirname, "../preload/index.js"),
@@ -59,7 +80,11 @@ function createCaptionWindow(): BrowserWindowType {
       sandbox: false
     }
   });
-  captionWindow.setAlwaysOnTop(true, "screen-saver");
+  captionWindow.setAlwaysOnTop(true, "status");
+  captionWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  captionWindow.on("closed", () => {
+    captionWindow = null;
+  });
 
   const route = "#/caption";
   if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) {
@@ -124,9 +149,7 @@ app.whenReady().then(() => {
   createMainWindow();
 
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createMainWindow();
-    }
+    showMainWindow();
   });
 });
 

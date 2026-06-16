@@ -6,6 +6,7 @@ import "./styles.css";
 
 const root = createRoot(document.getElementById("root")!);
 const isCaptionWindow = window.location.hash === "#/caption";
+document.body.dataset.window = isCaptionWindow ? "caption" : "main";
 
 root.render(
   <React.StrictMode>

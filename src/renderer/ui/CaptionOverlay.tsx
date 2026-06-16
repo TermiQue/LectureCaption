@@ -9,9 +9,13 @@ export function CaptionOverlay() {
   return (
     <main className="caption-overlay">
       {payload.lines.length === 0 ? (
-        <p>{payload.state === "paused" ? "已暂停" : "Listening..."}</p>
+        <p className="caption-placeholder">{payload.state === "paused" ? "已暂停" : "Listening..."}</p>
       ) : (
-        payload.lines.map((line, index) => <p key={`${index}-${line}`}>{line}</p>)
+        payload.lines.map((line, index) => (
+          <p className="caption-line" key={`${index}-${line}`}>
+            {line}
+          </p>
+        ))
       )}
     </main>
   );
