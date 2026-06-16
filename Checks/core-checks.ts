@@ -1,5 +1,5 @@
 import { refineTranscriptMarkdown, summarizeTranscriptMarkdown } from "../src/main/text-refine";
-import { createSilentPcmFrame, floatToInt16, resampleLinear } from "../src/shared/audio";
+import { createSilentPcmFrame, floatToInt16, resampleLinear, StatefulLinearResampler } from "../src/shared/audio";
 import { sanitizeCaptionWindowSettings } from "../src/shared/caption-window-settings";
 import { normalizeAsrError } from "../src/shared/errors";
 import { buildFinishTask, buildRunTask, classifySentence } from "../src/shared/fun-asr-protocol";
@@ -16,6 +16,18 @@ function checkResampling(): void {
   const result = resampleLinear(new Float32Array([0, 1, 0, -1]), 4, 2);
   expect(result.length === 2, "Resampling should produce expected output length");
   expect(result[0] === 0 && result[1] === 0, "Resampling should sample expected positions");
+}
+
+function checkStatefulResampling(): void {
+  const resampler = new StatefulLinearResampler();
+  let outputCount = 0;
+  const inputRate = 48_000;
+  const outputRate = 16_000;
+  for (let index = 0; index < 1_000; index += 1) {
+    outputCount += resampler.process(new Float32Array(128), inputRate, outputRate).length;
+  }
+  const expected = Math.floor((128_000 * outputRate) / inputRate);
+  expect(Math.abs(outputCount - expected) <= 1, "Stateful resampling should preserve long-run sample count");
 }
 
 function checkFloatToInt16(): void {
@@ -87,6 +99,10 @@ function checkClassifySentence(): void {
   }
   expect(final.text === "测试完成。", "Final text should be preserved");
   expect(final.endTimeMs === 960, "Final end time should be preserved");
+  expect(
+    classifySentence({ begin_time: "960", end_time: "120", text: "错误", sentence_end: true }) === null,
+    "Non-monotonic timestamps should be dropped"
+  );
 }
 
 function checkFormatting(): void {
@@ -134,8 +150,10 @@ function checkTextRefine(): void {
 
 ## 实时转写原文
 
+<!-- LectureCaption:section:raw:start -->
 [00:01] 今天介绍 TCP
 [00:05] 需要注意 UDP 的区别
+<!-- LectureCaption:section:raw:end -->
 `;
   const refined = refineTranscriptMarkdown(markdown, ["TCP", "UDP"]);
   expect(refined.includes("术语参考：TCP、UDP"), "Refined text should include hotword reference");
@@ -144,6 +162,7 @@ function checkTextRefine(): void {
 }
 
 checkResampling();
+checkStatefulResampling();
 checkFloatToInt16();
 checkBuildRunTask();
 checkBuildFinishTask();

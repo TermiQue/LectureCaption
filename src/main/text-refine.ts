@@ -1,5 +1,19 @@
 const DASHSCOPE_CHAT_COMPLETIONS_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions";
 const TEXT_MODEL = "qwen-plus";
+const SECTION_MARKERS: Record<string, { start: string; end: string }> = {
+  "实时转写原文": {
+    start: "<!-- LectureCaption:section:raw:start -->",
+    end: "<!-- LectureCaption:section:raw:end -->"
+  },
+  整理后文本: {
+    start: "<!-- LectureCaption:section:refined:start -->",
+    end: "<!-- LectureCaption:section:refined:end -->"
+  },
+  讲座总结: {
+    start: "<!-- LectureCaption:section:summary:start -->",
+    end: "<!-- LectureCaption:section:summary:end -->"
+  }
+};
 
 export async function refineTranscriptWithModel(markdown: string, hotwords: string[], apiKey: string): Promise<string> {
   const fallback = refineTranscriptMarkdown(markdown, hotwords);
@@ -118,6 +132,15 @@ function extractRawTranscript(markdown: string): string {
 }
 
 function extractSection(markdown: string, title: string): string {
+  const markers = SECTION_MARKERS[title];
+  if (markers) {
+    const markerStartIndex = markdown.indexOf(markers.start);
+    const markerEndIndex = markdown.indexOf(markers.end);
+    if (markerStartIndex >= 0 && markerEndIndex > markerStartIndex) {
+      return markdown.slice(markerStartIndex + markers.start.length, markerEndIndex).trim();
+    }
+  }
+
   const pattern = new RegExp(`## ${escapeRegExp(title)}\\n([\\s\\S]*?)(?=\\n## |$)`);
   return pattern.exec(markdown)?.[1]?.trim() ?? "";
 }
@@ -126,6 +149,7 @@ function stripTimestamps(text: string): string {
   return text
     .split(/\r?\n/)
     .map((line) => line.replace(/^\[[^\]]+\]\s*/, "").trim())
+    .filter((line) => !line.startsWith("<!-- LectureCaption:section:"))
     .filter(Boolean)
     .join(" ");
 }

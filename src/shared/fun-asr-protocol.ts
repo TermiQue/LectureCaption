@@ -75,8 +75,15 @@ export function classifySentence(sentence: unknown): RealtimeEvent | null {
   }
 
   const sentenceId = toNumber(typedSentence.sentence_id, 0);
-  const beginTimeMs = toNumber(typedSentence.begin_time, 0);
+  const beginTimeMs = toNumber(typedSentence.begin_time, Number.NaN);
+  if (!Number.isFinite(beginTimeMs) || beginTimeMs < 0) {
+    return null;
+  }
+
   const endTimeMs = toNumber(typedSentence.end_time, beginTimeMs);
+  if (!Number.isFinite(endTimeMs) || endTimeMs < beginTimeMs) {
+    return null;
+  }
 
   if (typedSentence.sentence_end === true) {
     return {
@@ -150,7 +157,16 @@ export function getTaskFailure(message: unknown): { code: string; message: strin
 }
 
 function toNumber(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value;
+  }
+
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  }
+
+  return fallback;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

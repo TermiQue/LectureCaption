@@ -1,4 +1,11 @@
 class PcmCaptureProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.pending = [];
+    this.pendingLength = 0;
+    this.targetFrameCount = Math.max(1, Math.round(sampleRate / 10));
+  }
+
   process(inputs) {
     const input = inputs[0];
     if (!input || input.length === 0 || input[0].length === 0) {
@@ -17,7 +24,29 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
       mixed[frame] = sum / channelCount;
     }
 
-    this.port.postMessage(mixed.buffer, [mixed.buffer]);
+    this.pending.push(mixed);
+    this.pendingLength += mixed.length;
+    while (this.pendingLength >= this.targetFrameCount) {
+      const frame = new Float32Array(this.targetFrameCount);
+      let writeOffset = 0;
+
+      while (writeOffset < this.targetFrameCount && this.pending.length > 0) {
+        const chunk = this.pending[0];
+        const copyCount = Math.min(chunk.length, this.targetFrameCount - writeOffset);
+        frame.set(chunk.subarray(0, copyCount), writeOffset);
+        writeOffset += copyCount;
+
+        if (copyCount === chunk.length) {
+          this.pending.shift();
+        } else {
+          this.pending[0] = chunk.subarray(copyCount);
+        }
+      }
+
+      this.pendingLength -= this.targetFrameCount;
+      this.port.postMessage(frame.buffer, [frame.buffer]);
+    }
+
     return true;
   }
 }

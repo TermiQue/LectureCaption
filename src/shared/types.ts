@@ -32,6 +32,7 @@ export interface AppSettings {
   configuration: CaptionConfiguration;
   captionWindow: CaptionWindowSettings;
   hotwords: string;
+  allowRemoteTextProcessing: boolean;
   hasApiKey: boolean;
 }
 
@@ -43,6 +44,7 @@ export interface SaveSettingsInput {
   configuration: CaptionConfiguration;
   captionWindow: CaptionWindowSettings;
   hotwords: string;
+  allowRemoteTextProcessing: boolean;
   apiKey?: string;
   clearApiKey?: boolean;
 }
@@ -114,14 +116,16 @@ export interface HistorySearchInput {
   query: string;
 }
 
+type RealtimeEventBase = { sessionId?: string };
+
 export type RealtimeEvent =
-  | { kind: "started" }
-  | { kind: "partial"; sentenceId: number; text: string; beginTimeMs: number }
-  | { kind: "final"; sentenceId: number; text: string; beginTimeMs: number; endTimeMs: number }
-  | { kind: "finished" }
-  | { kind: "failed"; code: string; message: string }
-  | { kind: "error"; code?: string; message: string }
-  | { kind: "stats"; stats: AsrRuntimeStats };
+  | (RealtimeEventBase & { kind: "started" })
+  | (RealtimeEventBase & { kind: "partial"; sentenceId: number; text: string; beginTimeMs: number })
+  | (RealtimeEventBase & { kind: "final"; sentenceId: number; text: string; beginTimeMs: number; endTimeMs: number })
+  | (RealtimeEventBase & { kind: "finished" })
+  | (RealtimeEventBase & { kind: "failed"; code: string; message: string })
+  | (RealtimeEventBase & { kind: "error"; code?: string; message: string })
+  | (RealtimeEventBase & { kind: "stats"; stats: AsrRuntimeStats });
 
 export const DEFAULT_CONFIGURATION: CaptionConfiguration = {
   targetSampleRate: 16_000,
@@ -159,6 +163,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   configuration: DEFAULT_CONFIGURATION,
   captionWindow: DEFAULT_CAPTION_WINDOW_SETTINGS,
   hotwords: "",
+  allowRemoteTextProcessing: false,
   hasApiKey: false
 };
 

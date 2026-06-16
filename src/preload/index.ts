@@ -18,7 +18,7 @@ const api = {
     save: (input: SaveSettingsInput): Promise<AppSettings> => ipcRenderer.invoke("settings:save", input)
   },
   asr: {
-    start: (config: AsrSessionConfig): Promise<void> => ipcRenderer.invoke("asr:start", config),
+    start: (config: AsrSessionConfig): Promise<string> => ipcRenderer.invoke("asr:start", config),
     pushAudio: (pcm: ArrayBuffer): void => {
       ipcRenderer.send("asr:audio", pcm);
     },

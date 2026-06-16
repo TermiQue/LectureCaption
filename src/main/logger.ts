@@ -35,7 +35,7 @@ async function pruneLogs(directory: string): Promise<void> {
   const files = (await readdir(directory).catch(() => []))
     .filter((file) => file.endsWith(".log"))
     .sort();
-  const removable = files.slice(0, Math.max(0, files.length - MAX_LOG_FILES + 1));
+  const removable = files.slice(0, Math.max(0, files.length - MAX_LOG_FILES));
   await Promise.all(removable.map((file) => unlink(join(directory, file)).catch(() => undefined)));
 }
 

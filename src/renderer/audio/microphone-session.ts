@@ -1,4 +1,4 @@
-import { floatToInt16, resampleLinear } from "../../shared/audio";
+import { concatFloat32, copyFloat32, floatToInt16, StatefulLinearResampler } from "../../shared/audio";
 import type { CaptionConfiguration } from "../../shared/types";
 
 export interface MicrophoneSessionHandlers {
@@ -16,7 +16,8 @@ export class MicrophoneSession {
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private workletNode: AudioWorkletNode | null = null;
   private silentGain: GainNode | null = null;
-  private pendingSamples: number[] = [];
+  private pendingSamples: Float32Array<ArrayBufferLike> = new Float32Array(0);
+  private readonly resampler = new StatefulLinearResampler();
   private paused = false;
 
   constructor(configuration: CaptionConfiguration, audioInputDeviceId: string, handlers: MicrophoneSessionHandlers) {
@@ -26,7 +27,8 @@ export class MicrophoneSession {
   }
 
   async start(): Promise<void> {
-    this.pendingSamples = [];
+    this.pendingSamples = new Float32Array(0);
+    this.resampler.reset();
     try {
       this.stream = await navigator.mediaDevices.getUserMedia({ audio: this.buildAudioConstraints() });
 
@@ -62,7 +64,8 @@ export class MicrophoneSession {
 
   setPaused(paused: boolean): void {
     if (paused && !this.paused) {
-      this.pendingSamples = [];
+      this.pendingSamples = new Float32Array(0);
+      this.resampler.reset();
     }
 
     this.paused = paused;
@@ -83,21 +86,20 @@ export class MicrophoneSession {
     this.sourceNode = null;
     this.workletNode = null;
     this.silentGain = null;
-    this.pendingSamples = [];
+    this.pendingSamples = new Float32Array(0);
+    this.resampler.reset();
   }
 
   private appendSamples(samples: Float32Array, inputSampleRate: number): void {
     const outputSampleRate = this.configuration.targetSampleRate;
     const sourceSamples = this.paused ? new Float32Array(samples.length) : samples;
-    const resampled = resampleLinear(sourceSamples, inputSampleRate, outputSampleRate);
-    for (const sample of resampled) {
-      this.pendingSamples.push(sample);
-    }
+    const resampled = this.resampler.process(sourceSamples, inputSampleRate, outputSampleRate);
+    this.pendingSamples = concatFloat32(this.pendingSamples, resampled);
 
     const frameSampleCount = Math.max(1, Math.floor(outputSampleRate / 10));
     while (this.pendingSamples.length >= frameSampleCount) {
-      const frame = new Float32Array(this.pendingSamples.slice(0, frameSampleCount));
-      this.pendingSamples.splice(0, frameSampleCount);
+      const frame = copyFloat32(this.pendingSamples.subarray(0, frameSampleCount));
+      this.pendingSamples = copyFloat32(this.pendingSamples.subarray(frameSampleCount));
       this.handlers.onLevel(this.paused ? 0 : normalizeLevel(frame));
       const pcm = floatToInt16(frame);
       const frameBuffer = new ArrayBuffer(pcm.byteLength);

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { AppSettings, ASRModel } from "../../shared/types";
 import { modelDisplayName } from "../../shared/types";
+import { appErrorFromUnknown, normalizeMicrophoneError } from "../../shared/errors";
 
 interface SettingsDialogProps {
   settings: AppSettings;
@@ -23,6 +24,7 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
   const [captionFontSize, setCaptionFontSize] = useState(settings.captionWindow.fontSize);
   const [captionOpacity, setCaptionOpacity] = useState(settings.captionWindow.opacity);
   const [hotwords, setHotwords] = useState(settings.hotwords);
+  const [allowRemoteTextProcessing, setAllowRemoteTextProcessing] = useState(settings.allowRemoteTextProcessing);
   const [error, setError] = useState<string | null>(null);
 
   const loadAudioInputDevices = useCallback(async (): Promise<void> => {
@@ -30,7 +32,7 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
       const devices = await navigator.mediaDevices.enumerateDevices();
       setAudioInputDevices(devices.filter((device) => device.kind === "audioinput"));
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(normalizeMicrophoneError(reason).message);
     }
   }, []);
 
@@ -44,7 +46,7 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
       stream.getTracks().forEach((track) => track.stop());
       await loadAudioInputDevices();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(normalizeMicrophoneError(reason).message);
     }
   };
 
@@ -67,12 +69,13 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
           fontSize: captionFontSize,
           opacity: captionOpacity
         },
-        hotwords
+        hotwords,
+        allowRemoteTextProcessing
       });
       onSaved(nextSettings);
       onClose();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(appErrorFromUnknown(reason).message);
     }
   };
 
@@ -80,7 +83,7 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
     try {
       await window.lectureCaption.logs.openFolder();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(appErrorFromUnknown(reason).message);
     }
   };
 
@@ -210,6 +213,19 @@ export function SettingsDialog({ settings, onClose, onSaved }: SettingsDialogPro
           <span>热词表（每行一个）</span>
           <textarea value={hotwords} rows={6} onChange={(event) => setHotwords(event.target.value)} />
         </label>
+
+        <label className="toggle-field">
+          <input
+            type="checkbox"
+            checked={allowRemoteTextProcessing}
+            onChange={(event) => setAllowRemoteTextProcessing(event.target.checked)}
+          />
+          <span>允许整理/摘要时将记录正文发送到 DashScope 文本模型</span>
+        </label>
+
+        <p className="field-help">
+          关闭时仅使用本地规则整理和摘要；开启后会用已保存的 DashScope API Key 调用文本模型。
+        </p>
 
         <div className="inline-actions">
           <button className="secondary-button" type="button" onClick={() => setHotwords("")}>

@@ -12,6 +12,7 @@ import { createAppError, normalizeAsrError } from "../shared/errors";
 import type { AsrSessionConfig, RealtimeEvent } from "../shared/types";
 
 const FUN_ASR_ENDPOINT = "wss://dashscope.aliyuncs.com/api-ws/v1/inference";
+const OPEN_TIMEOUT_MS = 10_000;
 const FINISH_TIMEOUT_MS = 2_500;
 const MOCK_RESPONSES = [
   "今天我们主要介绍人工智能在教育中的应用。",
@@ -20,6 +21,7 @@ const MOCK_RESPONSES = [
 ];
 
 export interface RealtimeAsrSession {
+  readonly sessionId: string;
   open(): Promise<void>;
   pushAudio(frame: ArrayBuffer | Buffer): void;
   finish(): Promise<void>;
@@ -27,6 +29,7 @@ export interface RealtimeAsrSession {
 }
 
 interface CreateAsrSessionOptions {
+  sessionId: string;
   apiKey: string;
   config: AsrSessionConfig;
   emit: (event: RealtimeEvent) => void;
@@ -36,7 +39,7 @@ type SessionState = "connecting" | "starting" | "running" | "finishing" | "close
 
 export function createAsrSession(options: CreateAsrSessionOptions): RealtimeAsrSession {
   if (options.config.usesMockASR) {
-    return new MockAsrSession(options.config, options.emit);
+    return new MockAsrSession(options.config, options.emit, options.sessionId);
   }
 
   if (!options.apiKey) {
@@ -44,6 +47,7 @@ export function createAsrSession(options: CreateAsrSessionOptions): RealtimeAsrS
   }
 
   return new FunAsrSession({
+    sessionId: options.sessionId,
     apiKey: options.apiKey,
     config: options.config,
     emit: options.emit
@@ -51,6 +55,7 @@ export function createAsrSession(options: CreateAsrSessionOptions): RealtimeAsrS
 }
 
 class FunAsrSession implements RealtimeAsrSession {
+  readonly sessionId: string;
   private readonly apiKey: string;
   private readonly config: AsrSessionConfig;
   private readonly emit: (event: RealtimeEvent) => void;
@@ -64,9 +69,11 @@ class FunAsrSession implements RealtimeAsrSession {
   private finishPromise: Promise<void> | null = null;
   private resolveFinish: (() => void) | null = null;
   private rejectFinish: ((error: Error) => void) | null = null;
+  private openTimeoutId: NodeJS.Timeout | null = null;
   private finishTimeoutId: NodeJS.Timeout | null = null;
 
-  constructor(options: { apiKey: string; config: AsrSessionConfig; emit: (event: RealtimeEvent) => void }) {
+  constructor(options: { sessionId: string; apiKey: string; config: AsrSessionConfig; emit: (event: RealtimeEvent) => void }) {
+    this.sessionId = options.sessionId;
     this.apiKey = options.apiKey;
     this.config = options.config;
     this.emit = options.emit;
@@ -82,6 +89,10 @@ class FunAsrSession implements RealtimeAsrSession {
       this.resolveOpen = resolve;
       this.rejectOpen = reject;
     });
+    this.openTimeoutId = setTimeout(() => {
+      const appError = normalizeAsrError("websocket-open-timeout");
+      this.fail(appError.code, appError.message);
+    }, OPEN_TIMEOUT_MS);
 
     this.ws = new WebSocket(FUN_ASR_ENDPOINT, {
       headers: {
@@ -155,21 +166,32 @@ class FunAsrSession implements RealtimeAsrSession {
   }
 
   abort(): void {
+    const error = new Error("ASR session cancelled");
     this.state = "closed";
     this.pendingFrames = [];
+    this.clearOpenTimeout();
     this.clearFinishTimeout();
     this.ws?.terminate();
-    this.resolveOpen?.();
+    this.rejectOpen?.(error);
     this.resolveFinish?.();
+    this.resolveOpen = null;
+    this.rejectOpen = null;
+    this.resolveFinish = null;
+    this.rejectFinish = null;
   }
 
   private handleMessage(data: RawData): void {
+    if (this.state === "closed" || this.state === "failed") {
+      return;
+    }
+
     const messageText = rawDataToString(data);
     let message: unknown;
     try {
       message = JSON.parse(messageText);
     } catch {
-      this.emit({ kind: "error", message: `阿里云 Fun-ASR 返回了非 JSON 消息：${messageText.slice(0, 120)}` });
+      const appError = createAppError("ASR_TASK_FAILED");
+      this.emit({ kind: "error", code: appError.code, message: appError.message });
       return;
     }
 
@@ -183,6 +205,7 @@ class FunAsrSession implements RealtimeAsrSession {
     const eventName = getHeaderEvent(message);
     if (eventName === "task-started") {
       this.state = "running";
+      this.clearOpenTimeout();
       this.emit({ kind: "started" });
       this.resolveOpen?.();
       this.resolveOpen = null;
@@ -252,6 +275,7 @@ class FunAsrSession implements RealtimeAsrSession {
     this.state = "failed";
     this.pendingFrames = [];
     this.clearFinishTimeout();
+    this.clearOpenTimeout();
     const error = new Error(message);
     this.emit({ kind: "failed", code, message });
     this.rejectOpen?.(error);
@@ -265,6 +289,7 @@ class FunAsrSession implements RealtimeAsrSession {
     }
 
     this.clearFinishTimeout();
+    this.clearOpenTimeout();
     this.state = "closed";
     this.pendingFrames = [];
     if (timedOut) {
@@ -275,7 +300,9 @@ class FunAsrSession implements RealtimeAsrSession {
       this.ws?.close();
     }
     this.emit({ kind: "finished" });
-    this.resolveOpen?.();
+    if (this.resolveOpen) {
+      this.rejectOpen?.(new Error("ASR session finished before start"));
+    }
     this.resolveFinish?.();
     this.resolveOpen = null;
     this.rejectOpen = null;
@@ -289,9 +316,17 @@ class FunAsrSession implements RealtimeAsrSession {
       this.finishTimeoutId = null;
     }
   }
+
+  private clearOpenTimeout(): void {
+    if (this.openTimeoutId) {
+      clearTimeout(this.openTimeoutId);
+      this.openTimeoutId = null;
+    }
+  }
 }
 
 class MockAsrSession implements RealtimeAsrSession {
+  readonly sessionId: string;
   private readonly config: AsrSessionConfig;
   private readonly emit: (event: RealtimeEvent) => void;
   private sentenceIndex = 0;
@@ -301,7 +336,8 @@ class MockAsrSession implements RealtimeAsrSession {
   private partialStep = 0;
   private isOpen = false;
 
-  constructor(config: AsrSessionConfig, emit: (event: RealtimeEvent) => void) {
+  constructor(config: AsrSessionConfig, emit: (event: RealtimeEvent) => void, sessionId = "mock") {
+    this.sessionId = sessionId;
     this.config = config;
     this.emit = emit;
   }

@@ -18,6 +18,8 @@ export function CaptionOverlay() {
   const [layout, setLayout] = useState<CaptionLayout>(DEFAULT_LAYOUT);
   const overlayRef = useRef<HTMLElement | null>(null);
   const dragRef = useRef<{ pointerId: number; screenX: number; screenY: number } | null>(null);
+  const pendingDragDeltaRef = useRef<{ x: number; y: number } | null>(null);
+  const dragAnimationFrameRef = useRef<number | null>(null);
 
   useEffect(() => window.lectureCaption.captionWindow.onUpdate(setPayload), []);
 
@@ -41,7 +43,16 @@ export function CaptionOverlay() {
     return () => {
       observer.disconnect();
     };
-  }, []);
+  }, [payload.settings?.fontSize]);
+
+  useEffect(
+    () => () => {
+      if (dragAnimationFrameRef.current !== null) {
+        cancelAnimationFrame(dragAnimationFrameRef.current);
+      }
+    },
+    []
+  );
 
   const visibleLines = useMemo(
     () => wrapCaptionStream(payload.text, layout),
@@ -83,7 +94,7 @@ export function CaptionOverlay() {
     };
 
     if (delta.x !== 0 || delta.y !== 0) {
-      window.lectureCaption.captionWindow.dragBy(delta);
+      scheduleCaptionDrag(delta, pendingDragDeltaRef, dragAnimationFrameRef);
       dragRef.current = {
         pointerId: event.pointerId,
         screenX: event.screenX,
@@ -120,6 +131,27 @@ export function CaptionOverlay() {
       )}
     </main>
   );
+}
+
+function scheduleCaptionDrag(
+  delta: { x: number; y: number },
+  pendingDeltaRef: { current: { x: number; y: number } | null },
+  animationFrameRef: { current: number | null }
+): void {
+  const current = pendingDeltaRef.current;
+  pendingDeltaRef.current = current ? { x: current.x + delta.x, y: current.y + delta.y } : delta;
+  if (animationFrameRef.current !== null) {
+    return;
+  }
+
+  animationFrameRef.current = requestAnimationFrame(() => {
+    animationFrameRef.current = null;
+    const pending = pendingDeltaRef.current;
+    pendingDeltaRef.current = null;
+    if (pending) {
+      window.lectureCaption.captionWindow.dragBy(pending);
+    }
+  });
 }
 
 function placeholderForState(state: CaptionWindowPayload["state"]): string {
