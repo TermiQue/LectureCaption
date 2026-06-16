@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import type { CaptionWindowPayload } from "../../shared/types";
 
 interface CaptionLayout {
@@ -17,6 +17,7 @@ export function CaptionOverlay() {
   const [payload, setPayload] = useState<CaptionWindowPayload>({ text: "", state: "idle" });
   const [layout, setLayout] = useState<CaptionLayout>(DEFAULT_LAYOUT);
   const overlayRef = useRef<HTMLElement | null>(null);
+  const dragRef = useRef<{ pointerId: number; screenX: number; screenY: number } | null>(null);
 
   useEffect(() => window.lectureCaption.captionWindow.onUpdate(setPayload), []);
 
@@ -47,8 +48,57 @@ export function CaptionOverlay() {
     [layout, payload.text]
   );
 
+  const handlePointerDown = (event: PointerEvent<HTMLElement>): void => {
+    if (event.button !== 0) {
+      return;
+    }
+
+    window.lectureCaption.captionWindow.markInteraction();
+    dragRef.current = {
+      pointerId: event.pointerId,
+      screenX: event.screenX,
+      screenY: event.screenY
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const handlePointerMove = (event: PointerEvent<HTMLElement>): void => {
+    const dragState = dragRef.current;
+    if (!dragState || dragState.pointerId !== event.pointerId) {
+      return;
+    }
+
+    const delta = {
+      x: event.screenX - dragState.screenX,
+      y: event.screenY - dragState.screenY
+    };
+
+    if (delta.x !== 0 || delta.y !== 0) {
+      window.lectureCaption.captionWindow.dragBy(delta);
+      dragRef.current = {
+        pointerId: event.pointerId,
+        screenX: event.screenX,
+        screenY: event.screenY
+      };
+    }
+  };
+
+  const endInteraction = (event: PointerEvent<HTMLElement>): void => {
+    if (dragRef.current?.pointerId === event.pointerId) {
+      dragRef.current = null;
+      window.lectureCaption.captionWindow.markInteraction();
+    }
+  };
+
   return (
-    <main className="caption-overlay" ref={overlayRef}>
+    <main
+      className="caption-overlay"
+      ref={overlayRef}
+      onPointerCancel={endInteraction}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={endInteraction}
+    >
       {visibleLines.length === 0 ? (
         <p className="caption-placeholder">{payload.state === "paused" ? "已暂停" : "Listening..."}</p>
       ) : (

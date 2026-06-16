@@ -318,7 +318,9 @@ button:disabled {
   border-radius: 10px;
   background: rgb(0 0 0 / 0.72);
   color: white;
-  -webkit-app-region: drag;
+  cursor: move;
+  user-select: none;
+  -webkit-app-region: no-drag;
 }
 
 .caption-overlay p {

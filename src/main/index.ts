@@ -8,6 +8,8 @@ import type { AsrSessionConfig, CaptionWindowPayload, SaveSettingsInput, Transcr
 let mainWindow: BrowserWindowType | null = null;
 let captionWindow: BrowserWindowType | null = null;
 let asrSession: RealtimeAsrSession | null = null;
+let suppressMainActivationUntil = 0;
+let pendingActivateTimer: NodeJS.Timeout | null = null;
 
 function createMainWindow(): BrowserWindowType {
   mainWindow = new BrowserWindow({
@@ -65,6 +67,27 @@ function isCursorInsideCaptionWindow(): boolean {
   );
 }
 
+function suppressMainActivation(milliseconds = 1_200): void {
+  suppressMainActivationUntil = Math.max(suppressMainActivationUntil, Date.now() + milliseconds);
+}
+
+function shouldSuppressMainActivation(): boolean {
+  return Date.now() < suppressMainActivationUntil || isCursorInsideCaptionWindow();
+}
+
+function scheduleMainWindowActivation(): void {
+  if (pendingActivateTimer) {
+    clearTimeout(pendingActivateTimer);
+  }
+
+  pendingActivateTimer = setTimeout(() => {
+    pendingActivateTimer = null;
+    if (!shouldSuppressMainActivation()) {
+      showMainWindow();
+    }
+  }, 80);
+}
+
 function createCaptionWindow(): BrowserWindowType {
   if (captionWindow && !captionWindow.isDestroyed()) {
     return captionWindow;
@@ -97,6 +120,9 @@ function createCaptionWindow(): BrowserWindowType {
   });
   captionWindow.setAlwaysOnTop(true, "status");
   captionWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  captionWindow.on("move", () => {
+    suppressMainActivation();
+  });
   captionWindow.on("closed", () => {
     captionWindow = null;
   });
@@ -157,6 +183,23 @@ function registerIpc(): void {
   ipcMain.handle("caption-window:hide", () => {
     captionWindow?.hide();
   });
+  ipcMain.on("caption-window:interaction", () => {
+    suppressMainActivation();
+  });
+  ipcMain.on("caption-window:drag-by", (_event, delta: unknown) => {
+    suppressMainActivation();
+    const offset = parseDragDelta(delta);
+    if (!offset || !captionWindow || captionWindow.isDestroyed()) {
+      return;
+    }
+
+    const bounds = captionWindow.getBounds();
+    captionWindow.setBounds({
+      ...bounds,
+      x: Math.round(bounds.x + offset.x),
+      y: Math.round(bounds.y + offset.y)
+    });
+  });
 }
 
 app.whenReady().then(() => {
@@ -164,11 +207,11 @@ app.whenReady().then(() => {
   createMainWindow();
 
   app.on("activate", () => {
-    if (isCursorInsideCaptionWindow()) {
+    if (shouldSuppressMainActivation()) {
       return;
     }
 
-    showMainWindow();
+    scheduleMainWindowActivation();
   });
 });
 
@@ -195,4 +238,21 @@ function toBuffer(frame: unknown): Buffer | null {
   }
 
   return null;
+}
+
+function parseDragDelta(delta: unknown): { x: number; y: number } | null {
+  if (typeof delta !== "object" || delta === null) {
+    return null;
+  }
+
+  const maybeDelta = delta as { x?: unknown; y?: unknown };
+  if (typeof maybeDelta.x !== "number" || typeof maybeDelta.y !== "number") {
+    return null;
+  }
+
+  if (!Number.isFinite(maybeDelta.x) || !Number.isFinite(maybeDelta.y)) {
+    return null;
+  }
+
+  return { x: maybeDelta.x, y: maybeDelta.y };
 }

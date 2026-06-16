@@ -41,6 +41,12 @@ const api = {
     show: (payload: CaptionWindowPayload): Promise<void> => ipcRenderer.invoke("caption-window:show", payload),
     update: (payload: CaptionWindowPayload): Promise<void> => ipcRenderer.invoke("caption-window:update", payload),
     hide: (): Promise<void> => ipcRenderer.invoke("caption-window:hide"),
+    markInteraction: (): void => {
+      ipcRenderer.send("caption-window:interaction");
+    },
+    dragBy: (delta: { x: number; y: number }): void => {
+      ipcRenderer.send("caption-window:drag-by", delta);
+    },
     onUpdate: (callback: (payload: CaptionWindowPayload) => void): (() => void) => {
       const listener = (_event: Electron.IpcRendererEvent, payload: CaptionWindowPayload): void => {
         callback(payload);
