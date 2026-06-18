@@ -94,6 +94,7 @@ function createMainWindow(): BrowserWindowType {
     minHeight: 520,
     title: "LectureCaption",
     backgroundColor: "#f5f7fb",
+    autoHideMenuBar: process.platform !== "darwin",
     webPreferences: {
       preload: join(__dirname, "../preload/index.js"),
       contextIsolation: true,
@@ -101,6 +102,10 @@ function createMainWindow(): BrowserWindowType {
       sandbox: true
     }
   });
+  if (process.platform !== "darwin") {
+    mainWindow.setMenu(null);
+    mainWindow.setMenuBarVisibility(false);
+  }
 
   if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) {
     void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);
